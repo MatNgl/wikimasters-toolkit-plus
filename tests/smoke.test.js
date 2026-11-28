@@ -995,7 +995,10 @@ test('inventaire : contrôle du nombre de cartes par étiquette (1 requête) ; r
     if (!s.includes('/api/my-collection')) return json({});
     const p = new URL(s).searchParams;
     if (p.get('stats') === '1') { state.checks += 1; return json({ collection: [], tagOptions: [{ id: 'T1', name: 'VENTE', cardCount: state.count }] }); }
-    if (p.get('tag_id') === 'T1') { state.reads += 1; return json({ collection: [] }); }
+    if (p.get('tag_id') === 'T1') { // le jeu rend les cartes qui portent l'étiquette (autant que son compteur)
+      if (p.get('page') === '0') state.reads += 1;
+      return json({ collection: p.get('page') === '0' ? Array.from({ length: state.count }, (_, i) => ({ id: i ? 'r' + i : 'a', card_id: 'c-' + i, count: 1, starred: false, tags: [tagV], card: { wikipedia_title: 'Carte ' + i, rarity: 'SR' } })) : [] });
+    }
     return json({ collection: [] });
   } });
   const { WMX } = env;

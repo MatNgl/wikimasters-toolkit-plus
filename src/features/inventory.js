@@ -231,11 +231,15 @@
   const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(() => { if (S.items.length) saveCache(S.complete); }, 3000); };
 
   const tagCounts = new Map(); // étiquette (minuscules) -> dernier nombre de cartes annoncé par le jeu (cardCount)
+  const mismatch = new Map(); // étiquette (minuscules) -> { n : nombre du jeu, mine : nombre de la copie, since : vu depuis, readAt : relue à }
   let taggedSyncAt = 0;
   /**
-   * Contrôle LÉGER, à chaque passe de l'assistant : UNE requête donne le nombre de cartes de chaque étiquette (tagOptions.cardCount du jeu). Si ce nombre n'a pas
-   * changé depuis la dernière fois, on ne relit rien ; s'il a changé (cartes étiquetées ou désétiquetées, carte invendue revenue…), on relit les cartes de ces
-   * étiquettes. Filet de sécurité : relecture au moins toutes les 10 min (une carte peut changer d'étiquette sans changer le nombre). Renvoie true si on a relu.
+   * Contrôle LÉGER, à chaque passe de l'assistant : UNE requête donne le nombre de cartes de chaque étiquette (tagOptions.cardCount du jeu), comparé au
+   * nombre de cartes de la copie qui la portent. Égaux : rien à relire. Différents : les cartes de l'étiquette sont relues (toutes ses pages). Une petite
+   * étiquette (500 cartes au plus) tout de suite ; une grande seulement si l'écart dure plus d'une minute : une mise en vente change le nombre du jeu un
+   * instant avant la copie, et relire 70 pages à chaque passe (toutes les 45 s) faisait réagir la protection du jeu. Un écart qui reste le même après une
+   * relecture (le jeu compte autrement) n'est pas relu en boucle : au plus une fois toutes les 30 min. Filet de sécurité : relecture complète des
+   * étiquettes au moins une fois par heure (une carte peut changer d'étiquette sans changer le nombre). Renvoie true si on a relu.
    */
   async function syncTagged(names, { force = false } = {}) {
     const wanted = [...new Set((names || []).map(tagKey).filter(Boolean))];
@@ -249,17 +253,27 @@
       options = (await res.json()).tagOptions || [];
     } catch (_) { return false; }
     const ids = new Map();
-    let changed = false;
+    const due = [];
+    const now = Date.now();
     for (const key of wanted) {
       const t = options.find((o) => tagKey(o.name) === key);
-      if (!t) { if (tagCounts.has(key)) changed = true; tagCounts.delete(key); continue; }
+      if (!t) { tagCounts.delete(key); mismatch.delete(key); continue; }
       ids.set(key, t.id);
-      if (tagCounts.get(key) !== t.cardCount) changed = true;
       tagCounts.set(key, t.cardCount);
+      const mine = S.items.reduce((n, it) => n + (it.tags.some((x) => tagKey(x.name) === key) ? 1 : 0), 0);
+      if (!Number.isFinite(t.cardCount) || mine === t.cardCount) { mismatch.delete(key); continue; }
+      const m = mismatch.get(key);
+      if (!m || m.n !== t.cardCount || m.mine !== mine) { mismatch.set(key, { n: t.cardCount, mine, since: now, readAt: m?.readAt || 0 }); if (t.cardCount <= 500) due.push(key); continue; }
+      if (m.readAt && now - m.readAt < 30 * 60000) continue; // même écart qu'après la dernière relecture : pas de relecture en boucle
+      if (now - m.since >= 60000) due.push(key);
     }
-    if (!changed && !force && Date.now() - taggedSyncAt < 10 * 60000) return false; // même nombre de cartes : rien à relire
-    taggedSyncAt = Date.now();
-    return refreshTagged(wanted, ids);
+    const hourly = now - taggedSyncAt >= 60 * 60000;
+    const list = force || hourly ? [...ids.keys()] : due;
+    if (!list.length) return false;
+    taggedSyncAt = now;
+    const ok = await refreshTagged(list, new Map(list.map((k) => [k, ids.get(k)])));
+    for (const key of list) { const m = mismatch.get(key); if (m) m.readAt = Date.now(); }
+    return ok;
   }
 
   /**
