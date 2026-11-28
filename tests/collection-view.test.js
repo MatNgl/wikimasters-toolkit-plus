@@ -459,9 +459,9 @@ test('bandeau de la vue étendue : cartes chargées sur le total du jeu, cartes 
   assert.ok(banner, 'bandeau sous la rangée recherche + menus');
   assert.equal(banner.hidden, false);
   assert.match(banner.textContent, /40 \/ 42 cartes chargées \(95 %\) : 2 cartes manquantes/);
-  assert.match(banner.textContent, /relecture complète dans 10 min/, 'petit écart : relecture complète s’il dure');
+  assert.match(banner.textContent, /relecture complète dans 3 h/, 'petit écart : relecture complète s’il dure, au plus une toutes les 3 h');
   assert.match(banner.textContent, /1 étiquette vérifiée/);
-  assert.ok(banner.className.includes('wmx-cv-status-warn'));
+  assert.ok(banner.className.includes('wmx-cv-status-busy'), 'petit écart : pas une alerte');
   // Le jeu compte 40 cartes (page sans filtre) : collection complète.
   stats(env, 'sort=rarity', { total: 40, rarityCounts: {}, tagOptions: [{ ...TAG, cardCount: 4 }] });
   assert.equal(WMX.collView.health().text, 'Collection complète : 40 / 40 cartes (100 %) · 1 étiquette vérifiée');
@@ -527,5 +527,67 @@ test('relance automatique de la liste (moyennes reçues, nouvelles cartes) : jam
   bar.remove();
   await sleep(2600);
   assert.deepEqual(clicks, ['L', 'L'], 'sélection finie : la liste est relancée');
+  env.close();
+});
+
+test('relecture complète : une carte qui part (mise en vente, défausse) pendant la lecture ne fait plus sauter la carte voisine ; petit écart : pas de relecture en boucle', async () => {
+  const ROW = (i) => ({ id: `row-${i}`, card_id: `card-${i}`, count: 1, starred: false, tags: [], obtained_at: '2026-10-01T00:00:00Z', card: { id: `card-${i}`, wikipedia_title: `Carte ${String(i).padStart(3, '0')}`, rarity: 'C' } });
+  let server = Array.from({ length: 150 }, (_, i) => ROW(i)); // 3 pages de 50, triées par nom
+  let removedOnce = false;
+  let env = null;
+  const fetchImpl = async (u) => {
+    const s = String(u);
+    if (/my-collection\?/.test(s) && /sort=name/.test(s)) {
+      const p = Number(new URL(s, 'https://x').searchParams.get('page'));
+      if (p === 1 && !removedOnce) { // pendant la lecture de la page 1 : l'assistant met en vente une carte de la page 0
+        removedOnce = true;
+        server = server.filter((r) => r.id !== 'row-10');
+        env.w.dispatchEvent(new env.w.CustomEvent('wmx:discard', { detail: { card_id: 'card-10' } }));
+      }
+      return json({ collection: server.slice(p * 50, p * 50 + 50) });
+    }
+    return json({ collection: [] });
+  };
+  env = setup(150, undefined, fetchImpl);
+  const { WMX } = env;
+  await init(env);
+  await WMX.inventory.reload();
+  const ids = new Set(WMX.inventory.items().map((it) => it.id));
+  assert.ok(ids.has('row-50'), 'la carte à la limite des pages 0 et 1 (passée dans la page 0) est relue');
+  assert.equal(ids.has('row-10'), false, 'la carte mise en vente est retirée');
+  assert.equal(WMX.inventory.items().length, 149, 'aucune carte sautée');
+  // Petit écart avec le jeu (7 cartes sur 149) juste après une relecture : pas de nouvelle relecture complète.
+  let reloads = 0;
+  WMX.inventory.reload = () => { reloads += 1; };
+  stats(env, 'sort=rarity', { total: 156, rarityCounts: {}, tagOptions: [] });
+  await sleep(50);
+  assert.equal(reloads, 0, 'petit écart : pas de relecture complète tout de suite (au plus une toutes les 3 h)');
+  env.close();
+});
+
+test('carte revenue d’une enchère sans acheteur (ancienne date d’obtention) : relue et remise dans la copie, une seule fois', async () => {
+  const asked = [];
+  const back = { id: 'row-back', card_id: 'card-back', count: 1, starred: false, tags: [], obtained_at: '2026-11-01T00:00:00Z', card: { id: 'card-back', wikipedia_title: 'Millie Brady', rarity: 'SR' } };
+  const env = setup(20, undefined, async (u) => {
+    const s = String(u);
+    if (/my-collection\?/.test(s) && /q=Millie/.test(s)) { asked.push(s); return json({ collection: [back, { ...back, id: 'row-other', card_id: 'card-autre', card: { ...back.card, id: 'card-autre', wikipedia_title: 'Millie Brady (homonyme)' } }] }); }
+    return json({ collection: [] });
+  });
+  const { WMX } = env;
+  await init(env);
+  const ended = new Date(Date.now() - 5 * 60000).toISOString();
+  const hist = [
+    { id: 'auc-1', card_id: 'card-back', status: 'settled_unsold', owned: true, end_at: ended, card: { wikipedia_title: 'Millie Brady' } },
+    { id: 'auc-2', card_id: 'card-1', status: 'settled_unsold', owned: true, end_at: ended, card: { wikipedia_title: 'Carte 001' } }, // déjà dans la copie
+    { id: 'auc-3', card_id: 'card-sold', status: 'settled_sold', owned: false, end_at: ended, card: { wikipedia_title: 'Vendue' } },
+  ];
+  WMX.collView.returned(hist);
+  for (let i = 0; i < 40 && !WMX.inventory.items().some((it) => it.id === 'row-back'); i++) await sleep(100);
+  assert.ok(WMX.inventory.items().some((it) => it.id === 'row-back'), 'la carte revenue est dans la copie');
+  assert.equal(WMX.inventory.items().some((it) => it.id === 'row-other'), false, 'seulement la carte de cette enchère (pas un titre voisin)');
+  assert.equal(asked.length, 1, 'une seule recherche : les cartes déjà présentes ou vendues ne sont pas relues');
+  WMX.collView.returned(hist);
+  await sleep(1000);
+  assert.equal(asked.length, 1, 'jamais deux fois la même enchère');
   env.close();
 });

@@ -6,12 +6,13 @@
   const R = WMX.RARITIES;
   const RANK = { L: 5, UR: 4, SR: 3, R: 2, PC: 1, C: 0 };
   const TAG_PAGES_MAX = 1000; // garde-fou de refreshTagged : 50 000 cartes pour une seule étiquette
-  const INV_TTL = 3 * 60 * 60 * 1000; // relecture complète (~335 requêtes) au plus toutes les 3 h : les étiquettes sont relues à la demande (syncTagged), la défausse et les mises en vente tiennent la copie à jour
+  const INV_TTL = 12 * 60 * 60 * 1000; // relecture complète (~500 requêtes) au plus toutes les 12 h : les étiquettes sont relues à la demande (syncTagged), la défausse et les mises en vente tiennent la copie à jour
 
   const S = {
     items: [], loading: false, loadedCount: 0, loadedAt: 0, started: false, gone: new Map(), ext: false, ver: 0, complete: false,
     priceRar: new Set(['L', 'UR', 'SR', 'R']), priceMode: 'rar', priceTags: new Set(), tagsTouched: false,
     addedAt: new Map(), // carte (ligne) -> heure d'arrivée dans la copie (upsertRows) : gardée si une relecture complète en cours ne l'a pas vue
+    departAt: 0, // dernier départ d'une carte (mise en vente, défausse, vente), dans cet onglet ou un autre : voir loadInventory
   };
   const listeners = new Set();
   const emit = () => listeners.forEach((cb) => { try { cb(); } catch (_) { /* écouteur obsolète */ } });
@@ -52,7 +53,7 @@
   };
   // Version du cache : 3 = lignes complètes (champ x). Un cache plus ancien sert toujours au reste de l'extension, mais pas à la vue étendue.
   const CACHE_V = 3;
-  const saveCache = (complete) => WMX.store.set('invCacheV2', { t: Date.now(), items: S.items, complete, v: S.ext ? CACHE_V : 2 }); // v3 seulement si les lignes entières ont été lues
+  const saveCache = (complete) => WMX.store.set('invCacheV2', { t: Date.now(), full: S.loadedAt || 0, items: S.items, complete, v: S.ext ? CACHE_V : 2 }); // full : fin de la dernière relecture complète (t : dernier enregistrement) // v3 seulement si les lignes entières ont été lues
   const tagKey = (s) => String(s || '').trim().toLowerCase();
   const hasTag = (it, name) => it.tags.some((t) => tagKey(t.name) === tagKey(name));
 
@@ -68,6 +69,33 @@
   }
   const setItems = (list) => { S.items = list; index = null; S.ver += 1; emit(); };
 
+  /**
+   * Une carte quitte la collection (mise en vente, défausse) : noté ici ET pour les autres onglets du jeu (l'assistant de vente tourne souvent dans
+   * un autre onglet que la Collection). Pendant une relecture complète, ce départ décale d'un cran toutes les cartes qui suivent : la première
+   * carte de la page suivante glisse dans la page déjà lue et serait sautée (d'où « 7 à 14 cartes manquantes » après chaque relecture, et une
+   * nouvelle relecture complète en boucle). loadInventory relit alors la page précédente.
+   */
+  let departWrite = 0;
+  function noteDeparture() {
+    S.departAt = Date.now();
+    if (Date.now() - departWrite > 1000) { departWrite = Date.now(); WMX.store.set('invDepartAt', S.departAt); }
+  }
+  WMX.onStorage?.((c) => { const v = Number(c.invDepartAt?.newValue) || 0; if (v > S.departAt) S.departAt = v; });
+
+  /** Une page de la collection (tri alphabétique), un seul essai (et un second après un refus « trop vite ») : lignes, ou null. */
+  async function readPage(p) {
+    for (let t = 0; t < 2; t++) {
+      const u = new URL('/api/my-collection', location.origin);
+      u.searchParams.set('sort', 'name'); u.searchParams.set('page', String(p)); u.searchParams.set('stats', '0');
+      let res = null;
+      try { res = await fetch(u); } catch (_) { res = null; }
+      if (res?.status === 429) { await sleep(4000); continue; }
+      if (!res?.ok) return null;
+      try { return (await res.json()).collection || []; } catch (_) { return null; }
+    }
+    return null;
+  }
+
   async function loadInventory() {
     if (S.loading) return;
     S.loading = true;
@@ -78,8 +106,26 @@
     let fails = 0;
     let autoBlocks = 0;
     let complete = false; // vrai seulement si on atteint la dernière page (une réponse vide)
+    let prevSent = 0; // heure d'envoi de la page précédente (lue avec succès)
+    let rereads = 0;
     for (let p = 0; p < 2000 && WMX.alive(); p++) { // ~335 pages pour 16 700 cartes : large marge
-
+      // Une carte est partie depuis l'envoi de la page précédente : les cartes suivantes ont reculé d'un cran, et la carte qui était à la limite des
+      // pages lues est passée dans une page déjà lue (la précédente, ou celle d'avant si le jeu a calculé la précédente après le départ). On relit ces
+      // deux pages (doublons sans effet), jusqu'à 3 fois si d'autres départs arrivent entre-temps.
+      for (let k = 0; p > 0 && prevSent && S.departAt >= prevSent && k < 3; k++) {
+        const sent = Date.now();
+        let ok = true;
+        for (const q of [p - 1, p - 2].filter((x) => x >= 0)) {
+          const back = await readPage(q);
+          if (!back) { ok = false; break; }
+          for (const r of back) byId.set(r.id, compact(r));
+          rereads += 1;
+          await sleep(300);
+        }
+        if (!ok) break;
+        prevSent = sent;
+      }
+      const sentAt = Date.now();
       const u = new URL('/api/my-collection', location.origin);
       u.searchParams.set('sort', 'name'); // tri alphabétique : ordre stable d'une page à l'autre
       u.searchParams.set('page', String(p));
@@ -111,12 +157,14 @@
       const rows = (await res.json()).collection || [];
       if (!rows.length) { complete = true; break; }
       for (const r of rows) byId.set(r.id, compact(r));
+      prevSent = sentAt;
       S.loadedCount = byId.size;
       if (!hadCache && !S.complete && p % 4 === 0) setItems(withoutDiscarded([...byId.values()], startedAt)); // premières pages montrées seulement sans copie complète
       else renderStatus();
       await sleep(500); // un peu plus lent : ~335 requêtes d'affilée font réagir la protection du jeu
     }
     S.loading = false;
+    if (rereads) WMX.journal?.add('Collection', `relecture complète : ${rereads} page(s) relue(s) après le départ de cartes pendant la lecture (mises en vente, défausses)`);
     S.lastLoad = { ok: complete, at: Date.now(), read: byId.size }; // bandeau de la vue étendue : relecture allée au bout ou interrompue (jeu qui refuse, erreurs)
     if (complete) { S.loadedAt = Date.now(); S.ext = true; S.complete = true; } // AVANT setItems : ceux qui écoutent la copie (vue étendue) la voient complète
     // Cartes arrivées PENDANT la relecture (paquets, achats, échanges : ajoutées par la vue étendue) et absentes des pages déjà lues : gardées
@@ -177,7 +225,10 @@
 
   // Écriture du cache regroupée (la copie complète pèse plusieurs Mo) : au plus une toutes les 3 s.
   let saveT = null;
-  const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(() => { if (!S.loading) saveCache(S.complete); }, 3000); };
+  // Aussi PENDANT une relecture complète : la copie affichée (celle d'avant la relecture, tenue à jour) est enregistrée avec ses changements
+  // (nouvelles cartes, ventes, étiquettes). Avant, rien n'était enregistré avant la fin : une page fermée ou une extension rechargée en route
+  // perdait ces changements, et la page suivante relançait toute la relecture.
+  const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(() => { if (S.items.length) saveCache(S.complete); }, 3000); };
 
   const tagCounts = new Map(); // étiquette (minuscules) -> dernier nombre de cartes annoncé par le jeu (cardCount)
   let taggedSyncAt = 0;
@@ -231,11 +282,11 @@
     const cached = await WMX.store.get('invCacheV2', null);
     if (cached?.items?.length) {
       // Repères posés AVANT setItems : ceux qui écoutent la copie (vue étendue) la voient tout de suite complète.
-      if (cached.complete) { S.loadedAt = cached.t || 0; S.complete = true; }
+      if (cached.complete) { S.loadedAt = cached.full || cached.t || 0; S.complete = true; } // âge de la copie : depuis la dernière relecture complète, pas le dernier enregistrement
       S.ext = (cached.v || 0) >= CACHE_V && !!cached.complete;
       setItems(withoutDiscarded(cached.items, cached.t || 0));
     }
-    if (!cached || !cached.complete || Date.now() - cached.t > INV_TTL) loadInventory(); // un cache sans « complete » est partiel : on recharge
+    if (!cached || !cached.complete || Date.now() - (cached.full || cached.t) > INV_TTL) loadInventory(); // un cache sans « complete » est partiel : on recharge
   }
 
   const keyOf = (title, rarity) => `${norm(title)}|${rarity}`;
@@ -284,6 +335,7 @@
     const cid = e.detail?.card_id;
     if (!cid) return;
     S.gone.set(cid, [...(S.gone.get(cid) || []), Date.now()]);
+    noteDeparture();
     dropOne(cid);
   });
 
@@ -486,6 +538,7 @@
     removeIds(ids, { discarded = false } = {}) {
       const gone = new Set(ids || []);
       if (!gone.size) return 0;
+      noteDeparture(); // cartes défaussées ou en vente : une relecture complète en cours relit la page précédente
       // Défausse vue dans la réponse du jeu (lignes exactes) : l'annonce « wmx:discard » qui suit pour ces cartes ne retire rien de plus.
       if (discarded) for (const it of S.items) if (gone.has(it.id)) relayGone.set(it.card_id, [...(relayGone.get(it.card_id) || []), Date.now()]);
       const before = S.items.length;

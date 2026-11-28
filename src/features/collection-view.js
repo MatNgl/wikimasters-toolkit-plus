@@ -175,7 +175,21 @@
       if (S.lastReal != null) reconcile(S.lastReal);
     } catch (_) { /* jeu injoignable : nouvel essai à la prochaine visite */ } finally { S.syncing = false; }
   }
-  /** Nombre de cartes annoncé par le jeu ≠ copie (cartes parties ailleurs : vendues, échangées…) : relecture complète, au plus toutes les 30 min. */
+  /**
+   * Heure à laquelle un écart de `gap` cartes avec le jeu justifie une relecture complète (≈ 500 requêtes, plusieurs minutes), ou 0 : aucune.
+   * Petit écart (au plus 0,2 % de la collection, 25 cartes au moins) : les lectures légères (nouvelles cartes, cartes en vente, défausses) le
+   * comblent d'ordinaire ; s'il dure 30 min, relecture complète, mais au plus une toutes les 3 h (avant : une toutes les 30 min, en boucle tant que
+   * l'assistant de vente mettait des cartes en vente pendant les relectures). Écart plus grand : relecture au plus toutes les 30 min.
+   */
+  const smallGap = (total) => Math.max(25, Math.ceil((total || 0) * 0.002));
+  function fullDue(gap) {
+    if (!gap) return 0;
+    const total = H.total ?? S.lastReal ?? 0;
+    const lastFull = Math.max(S.fullAt, Date.now() - WMX.inventory.age());
+    if (gap <= smallGap(total)) return Math.max(lastFull + SMALL_GAP_EVERY, (H.gapSince || Date.now()) + 30 * 60000);
+    return S.fullAt + 30 * 60000;
+  }
+  /** Nombre de cartes annoncé par le jeu ≠ copie (cartes parties ailleurs : vendues, échangées…) : relecture complète, selon fullDue. */
   function reconcile(realTotal) {
     S.lastReal = realTotal;
     if (S.syncing) return; // les nouvelles cartes sont peut-être en cours de lecture : on compare après
@@ -187,12 +201,10 @@
       window.dispatchEvent(new CustomEvent('wmx:coll-reset'));
       announce();
     }
-    // Petit écart (1 à 3 cartes : vente, achat en cours de lecture…) : les lectures légères (nouvelles cartes, cartes en vente) s'en chargent ;
-    // une relecture complète (plusieurs minutes, freinée par le jeu) seulement au-delà, au plus toutes les 30 min.
-    // Un petit écart qui dure plus de 10 min n'est plus passager : relecture complète aussi.
     const gap = Math.abs(mine - realTotal);
     if (!gap) H.gapSince = 0; else if (!H.gapSince) H.gapSince = Date.now();
-    if (!gap || (gap <= 3 && Date.now() - H.gapSince < 10 * 60000) || WMX.inventory.isLoading() || Date.now() - S.fullAt < 30 * 60000) return;
+    const due = fullDue(gap);
+    if (!due || Date.now() < due || WMX.inventory.isLoading()) return;
     S.fullAt = Date.now();
     WMX.journal?.add('Collection', `vue étendue : la copie compte ${mine} cartes, le jeu ${realTotal} : relecture complète en arrière-plan`);
     WMX.inventory.reload();
@@ -290,8 +302,54 @@
     const n = WMX.inventory.removeIds(gone);
     if (n) WMX.journal?.add('Collection', `vue étendue : ${n} carte${n > 1 ? 's' : ''} en vente retirée${n > 1 ? 's' : ''} de la copie`);
   }
+  /**
+   * Cartes revenues d'une enchère sans acheteur (historique de « Mes enchères » : settled_unsold) : le jeu les rend à la collection avec leur
+   * ANCIENNE date d'obtention, donc la lecture des nouvelles cartes (« Date d'ajout ») ne les voit pas, et elles manquaient à la vue étendue
+   * jusqu'à la relecture complète suivante (avec l'assistant de vente, des dizaines par jour). Chacune est relue (recherche de son titre dans la
+   * collection du jeu, une requête), une à la fois, si la copie n'a plus aucun exemplaire de la carte.
+   */
+  const backSeen = new Set();
+  const backQueue = [];
+  let backBusy = false;
+  function returned(history) {
+    if (!ready()) return;
+    const now = Date.now();
+    const have = new Set(WMX.inventory.items().map((it) => it.card_id));
+    for (const a of history || []) {
+      if (!a?.id || !a.card_id || a.status !== 'settled_unsold' || a.owned === false || backSeen.has(a.id)) continue;
+      const end = new Date(a.end_at).getTime();
+      if (now - end < 30000) continue; // le jeu rend la carte quelques secondes après la fin : on repassera
+      backSeen.add(a.id);
+      if (!(now - end < 24 * 3600000) || have.has(a.card_id) || !a.card?.wikipedia_title) continue;
+      backQueue.push({ cid: a.card_id, title: a.card.wikipedia_title });
+    }
+    pumpBack();
+  }
+  async function pumpBack() {
+    if (backBusy) return;
+    backBusy = true;
+    let added = 0;
+    try {
+      while (backQueue.length) {
+        const b = backQueue.shift();
+        try {
+          const u = new URL('/api/my-collection', location.origin);
+          u.searchParams.set('q', b.title); u.searchParams.set('sort', 'name'); u.searchParams.set('page', '0'); u.searchParams.set('stats', '0');
+          const r = await fetch(u);
+          if (r.ok) added += WMX.inventory.upsertRows(((await r.json()).collection || []).filter((x) => x?.card_id === b.cid));
+        } catch (_) { /* jeu injoignable : la relecture complète la reprendra */ }
+        await sleep(800);
+      }
+    } finally {
+      backBusy = false;
+      if (added) {
+        WMX.journal?.add('Collection', `vue étendue : ${added} carte${added > 1 ? 's' : ''} revenue${added > 1 ? 's' : ''} d’une enchère sans acheteur, ajoutée${added > 1 ? 's' : ''} à la copie`);
+        if (isPage()) { S.memo.key = ''; nudgeSoft(); }
+      }
+    }
+  }
   WMX.onApi?.(({ url, path, method, status, data, req }) => {
-    if (path === '/api/marketplace' && method === 'GET' && okStatus(status) && Array.isArray(data?.selling)) { try { listed(data.selling); } catch (_) { /* réponse inattendue */ } return; }
+    if (path === '/api/marketplace' && method === 'GET' && okStatus(status) && Array.isArray(data?.selling)) { try { listed(data.selling); returned(data.history); } catch (_) { /* réponse inattendue */ } return; }
     if (!okStatus(status) || method === 'GET') return;
     try {
       if (path === '/api/user-cards/bulk-discard' && Array.isArray(req?.card_ids)) discarded(req.card_ids);
@@ -366,9 +424,12 @@
   // La copie est comparée au jeu : nombre total de cartes (réponse « stats » du jeu sans filtre, relue par l'extension toutes les 5 min si la page
   // n'en a pas demandé) et nombre de cartes de chaque étiquette. Tout écart déclenche une relecture (étiquette seule, ou collection entière) ; le
   // bandeau dit où on en est : pourcentage chargé, cartes manquantes ou en trop, étiquettes en cours de vérification, relecture interrompue.
-  // Favoris et étiquettes changés sur un autre appareil : la relecture complète (au moins toutes les 3 h tant que la vue est utilisée) les reprend.
+  // Favoris et étiquettes changés sur un autre appareil : la relecture complète (au moins toutes les 12 h tant que la vue est utilisée) les reprend.
   const H = { total: null, totalAt: 0, gapSince: 0, verifying: false, tagNow: null };
-  const FULL_EVERY = 3 * 60 * 60000;
+  // Relecture complète périodique (favoris et étiquettes changés sur un autre appareil) : toutes les 12 h d'utilisation ; un petit écart persistant :
+  // au plus une toutes les 3 h. Chaque relecture coûte ~500 requêtes au jeu, qui ralentit alors aussi les autres actions (mises en vente…).
+  const FULL_EVERY = 12 * 60 * 60000;
+  const SMALL_GAP_EVERY = 3 * 60 * 60000;
   async function verify(force = false) {
     if (H.verifying || !S.on || !isPage() || (!force && Date.now() - H.totalAt < 5 * 60000)) return;
     H.verifying = true;
@@ -377,13 +438,19 @@
       if (!r.ok) return;
       const j = await r.json();
       if (Array.isArray(j?.tagOptions)) { S.tagOptions = j.tagOptions; nameTags(); }
-      if (Number.isFinite(j?.total)) { H.total = j.total; H.totalAt = Date.now(); if (ready()) reconcile(j.total); }
+      if (Number.isFinite(j?.total)) {
+        H.total = j.total; H.totalAt = Date.now();
+        // Nouvelles cartes d'abord (lecture légère, « Date d'ajout ») : la copie du cache n'a pas celles arrivées depuis son dernier enregistrement
+        // (pendant une relecture, la copie n'est enregistrée qu'à la fin). Sans cela, à l'ouverture de la page, l'écart (ex. 115 cartes reçues
+        // pendant une relecture interrompue) relançait une relecture complète de toute la collection, une seconde avant que ces cartes n'arrivent.
+        if (ready()) { await Promise.race([sync(), sleep(20000)]); reconcile(j.total); }
+      }
       if (ready() && Array.isArray(j?.tagOptions)) checkTags(null);
     } catch (_) { /* jeu injoignable : nouvel essai plus tard */ } finally { H.verifying = false; paintStatus(); }
   }
   const nf = (x) => Math.round(x).toLocaleString('fr-FR');
   const plural = (n, one, many = `${one}s`) => `${nf(n)} ${n > 1 ? many : one}`;
-  const inMin = (ms) => `${Math.max(1, Math.ceil(ms / 60000))} min`;
+  const inMin = (ms) => { const m = Math.max(1, Math.ceil(ms / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${String(m % 60).padStart(2, '0')}` : ''}` : `${m} min`; };
   /** Texte et état du bandeau : { cls: 'ok' | 'busy' | 'warn', text, title }. */
   function health() {
     const inv = WMX.inventory;
@@ -392,7 +459,7 @@
     const read = inv.loaded?.() || 0;
     const pctOf = (a, b) => (b ? Math.min(100, Math.floor((a / b) * 100)) : 0);
     const title = 'L’extension garde une copie de votre collection (étiquettes et favoris compris) et la compare au jeu : nombre de cartes et nombre de cartes de chaque étiquette. '
-      + 'Tout écart est relu automatiquement. Les favoris et étiquettes changés sur un autre appareil sont repris à la relecture complète (au moins toutes les 3 h).';
+      + 'Tout écart est relu automatiquement. Les favoris et étiquettes changés sur un autre appareil sont repris à la relecture complète (au moins toutes les 12 h).';
     if (!ready()) {
       if (!inv.isLoading() && last && !last.ok) return { cls: 'warn', title, text: `Chargement de votre collection interrompu par le jeu (${nf(last.read)}${total ? ` / ${nf(total)}` : ''} cartes) : nouvel essai automatique. La page du jeu reste affichée en attendant.` };
       const pct = total && read ? ` : ${Math.min(99, pctOf(read, total))} %` : '…';
@@ -403,11 +470,12 @@
     let cls = 'ok';
     if (total == null) { cls = 'busy'; parts.push(`${plural(n, 'carte chargée', 'cartes chargées')} · vérification auprès du jeu…`); }
     else if (n === total) parts.push(`Collection complète : ${nf(n)} / ${nf(total)} cartes (100 %)`);
-    else if (n < total) { cls = 'warn'; parts.push(`${nf(n)} / ${nf(total)} cartes chargées (${pctOf(n, total)} %) : ${plural(total - n, 'carte manquante', 'cartes manquantes')}`); }
-    else { cls = 'warn'; parts.push(`${nf(n)} cartes dans la copie pour ${nf(total)} dans le jeu : ${plural(n - total, 'carte en trop', 'cartes en trop')} (vendues, échangées…)`); }
+    // Petit écart (quelques cartes parties ou arrivées pendant une lecture) : rattrapé tout seul, ce n'est pas une alerte (bleu, pas orange).
+    else if (n < total) { cls = Math.abs(n - total) <= smallGap(total) ? 'busy' : 'warn'; parts.push(`${nf(n)} / ${nf(total)} cartes chargées (${pctOf(n, total)} %) : ${plural(total - n, 'carte manquante', 'cartes manquantes')}`); }
+    else { cls = Math.abs(n - total) <= smallGap(total) ? 'busy' : 'warn'; parts.push(`${nf(n)} cartes dans la copie pour ${nf(total)} dans le jeu : ${plural(n - total, 'carte en trop', 'cartes en trop')} (vendues, échangées…)`); }
     if (inv.isLoading()) { if (cls === 'ok') cls = 'busy'; parts.push(`relecture complète en cours : ${total ? `${Math.min(99, pctOf(read, total))} %` : `${nf(read)} cartes lues`}`); }
     else if (total != null && n !== total) {
-      const next = Math.max(S.fullAt + 30 * 60000, Math.abs(n - total) <= 3 ? H.gapSince + 10 * 60000 : 0) - Date.now();
+      const next = fullDue(Math.abs(n - total)) - Date.now(); // même règle que reconcile (appelé toutes les 2 s : « imminente » veut dire maintenant)
       parts.push(`${last && !last.ok && last.at > S.fullAt - 1000 ? 'dernière relecture interrompue par le jeu · ' : ''}${next > 0 ? `relecture complète dans ${inMin(next)}` : 'relecture complète imminente'}`);
     }
     const mine = new Map();
@@ -548,7 +616,7 @@
     obs.observe(document.body, { childList: true, subtree: true });
   }
 
-  WMX.collView = { nudgeSoft, serve, parse, sync, listed, ready, health, verify, /* copie prête : la vue étendue peut servir la page */ state: () => ({ ...S, memo: undefined }), setOn, setSize: (n, reload = false) => { if (!SIZES.includes(n)) return; S.size = n; savePrefs(); paintTools(); if (reload) nudge(); }, /* reload : la page du jeu relit sa liste */ setPrice: (v) => { S.price = !!v; savePrefs(); } };
+  WMX.collView = { nudgeSoft, serve, parse, sync, listed, returned, ready, health, verify, /* copie prête : la vue étendue peut servir la page */ state: () => ({ ...S, memo: undefined }), setOn, setSize: (n, reload = false) => { if (!SIZES.includes(n)) return; S.size = n; savePrefs(); paintTools(); if (reload) nudge(); }, /* reload : la page du jeu relit sa liste */ setPrice: (v) => { S.price = !!v; savePrefs(); } };
 
   WMX.register({
     name: 'collection-view',
@@ -565,7 +633,7 @@
       ensureTools();
       setInterval(() => { if (WMX.alive() && S.on && isPage() && !document.hidden) sync(); }, 60000);
       setInterval(() => { if (WMX.alive() && S.on && !ready() && tools?.isConnected) paintTools(); }, 2000); // avancement de la première lecture
-      // Bandeau à jour (avancement des relectures) ; nombres du jeu relus toutes les 5 min ; relecture complète au moins toutes les 3 h (favoris et
+      // Bandeau à jour (avancement des relectures) ; nombres du jeu relus toutes les 5 min ; relecture complète au moins toutes les 12 h (favoris et
       // étiquettes changés sur un autre appareil) ; première lecture interrompue par le jeu : nouvel essai 2 min après.
       setInterval(() => {
         if (!WMX.alive() || !S.on || !isPage() || document.hidden) return;
@@ -573,6 +641,7 @@
         verify();
         const inv = WMX.inventory;
         if (inv.isLoading()) return;
+        if (ready() && H.total != null) reconcile(H.total); // relecture lancée à l'heure annoncée par le bandeau (pas seulement au contrôle suivant, 5 min plus tard)
         const last = inv.lastLoad?.();
         if (!ready() && last && !last.ok && Date.now() - last.at > 2 * 60000) { inv.reload(); return; }
         if (ready() && inv.age() > FULL_EVERY && Date.now() - S.fullAt > 30 * 60000) {

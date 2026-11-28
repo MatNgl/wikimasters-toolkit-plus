@@ -7,9 +7,11 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
-    { v: '1.1.32', title: 'Vue étendue : toute votre collection, vérifiée', items: [
+    { v: '1.1.36', title: 'Vue étendue : toute votre collection, vérifiée', items: [
+      ['fix', 'Les cartes revenues d’une enchère sans acheteur réapparaissent tout de suite dans la vue étendue (avant : seulement à la relecture complète suivante).'],
+      ['fix', 'Une carte mise en vente ou défaussée pendant la relecture de la collection ne fait plus disparaître la carte voisine de la vue étendue ; un petit écart avec le jeu ne relance plus de relecture complète en boucle.'],
       ['new', 'Un bandeau sous la barre de la Collection indique où en est le chargement : pourcentage et nombre de cartes chargées sur le total du jeu, cartes manquantes, étiquettes vérifiées.'],
-      ['fix', 'La copie de la collection est comparée au jeu toutes les 5 min (nombre de cartes et cartes de chaque étiquette) ; tout écart est relu automatiquement, et la collection entière au moins toutes les 3 h (favoris et étiquettes changés sur un autre appareil).'],
+      ['fix', 'La copie de la collection est comparée au jeu toutes les 5 min (nombre de cartes et cartes de chaque étiquette) ; tout écart est relu automatiquement, et la collection entière au moins toutes les 12 h (favoris et étiquettes changés sur un autre appareil).'],
     ] },
     { v: '1.1.31', title: 'Étiquettes retrouvées, défausse par 100', items: [
       ['fix', 'Des cartes étiquetées apparaissaient dans « Sans étiquette » (vue étendue, défausse) : les étiquettes de plus de 2 000 cartes n’étaient relues qu’en partie. Elles sont maintenant relues en entier, et les cartes concernées retrouvent leur étiquette d’elles-mêmes.'],
