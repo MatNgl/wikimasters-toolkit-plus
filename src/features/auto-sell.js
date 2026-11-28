@@ -74,9 +74,11 @@
     try {
       if (!st.tags.length) return done('no-tags', 'aucune étiquette choisie (Paramètres)');
       // L'inventaire n'est chargé que sur la Collection et le tableau de bord : l'assistant le charge lui-même (cache, puis lecture à jour),
-      // pour fonctionner depuis n'importe quelle page du jeu. Les cartes revenues invendues y reviennent : relecture complète toutes les 30 min.
+      // pour fonctionner depuis n'importe quelle page du jeu. Relecture complète seulement toutes les 12 h : les cartes revenues invendues sont reprises
+      // une à une (vue étendue, collection-view.js : returned) et les cartes étiquetées relues à part (syncTagged). Avant : toute la collection
+      // (~500 requêtes) toutes les 30 min, de quoi déclencher la vérification « humain » du jeu.
       await WMX.inventory.ensure();
-      if (WMX.inventory.age() > 30 * 60000 && !WMX.inventory.isLoading()) WMX.inventory.reload();
+      if (WMX.inventory.age() > 12 * 60 * 60000 && !WMX.inventory.isLoading()) WMX.inventory.reload();
       // À chaque passe : UNE requête compare le nombre de cartes de chaque étiquette de vente à celui de la fois précédente. Même nombre : rien n'est relu ;
       // nombre différent : les cartes de ces étiquettes sont relues (sans cela l'assistant ignorait, jusqu'à 30 min, les cartes étiquetées depuis le dernier
       // chargement complet, par exemple des Légendaires, et mettait d'abord d'autres raretés en vente).
@@ -92,9 +94,13 @@
       }
       const items = WMX.inventory.items(); // la liste en cache suffit : l'inventaire se recharge parfois pendant des minutes (jeu lent)
       if (!items.length) return done('no-inventory', WMX.inventory.isLoading() ? 'chargement de la collection en cours, reprise à la prochaine passe' : 'collection indisponible pour le moment, nouvelle tentative à la prochaine passe');
-      if (WMX.quick.isRunning()) return done('queue-busy', 'file d’attente occupée, reprise à la fin', { queued: WMX.quick.queued() });
-      if ((WMX.gameBlockedUntil || 0) > now) return done('paused', `le jeu a refusé les dernières demandes : l’assistant le laisse tranquille jusqu’à ${fmtAt(WMX.gameBlockedUntil)}`);
-      if (S.pauseUntil > now) return done('paused', `le jeu n’a pas enregistré la dernière mise en vente : nouvel essai à ${fmtAt(S.pauseUntil)} (page rechargée)`);
+      // Passe sautée (file occupée, jeu qui freine) : les chiffres de la dernière passe complète restent affichés (cartes étiquetées, éligibles,
+      // raretés…) avec le nombre d'enchères en cours à jour. Avant : « 0/10 en vente · 0 carte(s) étiquetée(s) · 0 éligible(s) », alarmant à tort.
+      const KEEP = ['tagged', 'eligible', 'counts', 'order', 'current', 'byRar', 'outside', 'strict', 'gameTagged', 'next', 'excluded', 'free'];
+      const kept = () => ({ ...Object.fromEntries(KEEP.filter((k) => S.shared && k in S.shared).map((k) => [k, S.shared[k]])), active: WMX.quick.count() });
+      if (WMX.quick.isRunning()) return done('queue-busy', 'file d’attente occupée, reprise à la fin', { ...kept(), queued: WMX.quick.queued() });
+      if ((WMX.gameBlockedUntil || 0) > now) return done('paused', `le jeu a refusé les dernières demandes : l’assistant le laisse tranquille jusqu’à ${fmtAt(WMX.gameBlockedUntil)}`, kept());
+      if (S.pauseUntil > now) return done('paused', `le jeu n’a pas enregistré la dernière mise en vente : nouvel essai à ${fmtAt(S.pauseUntil)} (page rechargée)`, kept());
       await WMX.quick.refresh();
       const active = WMX.quick.count();
       const free = Math.min(st.target - active, WMX.quick.max() - active);
