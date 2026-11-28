@@ -475,7 +475,7 @@ test('bandeau de la vue étendue : cartes chargées sur le total du jeu, cartes 
   release(false);
   await sleep(10);
   assert.match(WMX.collView.health().text, /étiquette à revérifier : « VENTE » 4 \/ 6/);
-  assert.equal(WMX.collView.health().cls, 'warn');
+  assert.equal(WMX.collView.health().cls, 'busy', 'juste après la relecture : passager (bleu) ; orange seulement si l’écart dure plus de 2 min');
   // Vue étendue désactivée : bandeau caché.
   WMX.collView.setOn(false);
   assert.equal(banner.hidden, true);

@@ -97,7 +97,7 @@
       // Passe sautée (file occupée, jeu qui freine) : les chiffres de la dernière passe complète restent affichés (cartes étiquetées, éligibles,
       // raretés…) avec le nombre d'enchères en cours à jour. Avant : « 0/10 en vente · 0 carte(s) étiquetée(s) · 0 éligible(s) », alarmant à tort.
       const KEEP = ['tagged', 'eligible', 'counts', 'order', 'current', 'byRar', 'outside', 'strict', 'gameTagged', 'next', 'excluded', 'free'];
-      const kept = () => ({ ...Object.fromEntries(KEEP.filter((k) => S.shared && k in S.shared).map((k) => [k, S.shared[k]])), active: WMX.quick.count() });
+      const kept = () => ({ ...Object.fromEntries(KEEP.filter((k) => S.shared && k in S.shared).map((k) => [k, S.shared[k]])), active: Math.max(WMX.quick.count(), (WMX.auctions?.state?.()?.selling || []).length) });
       if (WMX.quick.isRunning()) return done('queue-busy', 'file d’attente occupée, reprise à la fin', { ...kept(), queued: WMX.quick.queued() });
       if ((WMX.gameBlockedUntil || 0) > now) return done('paused', `le jeu a refusé les dernières demandes : l’assistant le laisse tranquille jusqu’à ${fmtAt(WMX.gameBlockedUntil)}`, kept());
       if (S.pauseUntil > now) return done('paused', `le jeu n’a pas enregistré la dernière mise en vente : nouvel essai à ${fmtAt(S.pauseUntil)} (page rechargée)`, kept());

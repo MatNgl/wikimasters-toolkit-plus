@@ -487,7 +487,9 @@
     const known = S.tagOptions.filter((o) => o?.id && Number.isFinite(o.cardCount));
     const off = known.filter((o) => (mine.get(o.id) || 0) !== o.cardCount);
     if (H.tagNow) { if (cls === 'ok') cls = 'busy'; parts.push(`vérification de l’étiquette « ${H.tagNow.name} » (${nf(H.tagNow.cardCount)} cartes)…`); }
-    else if (off.length) { cls = 'warn'; parts.push(`${off.length > 1 ? `${off.length} étiquettes à revérifier` : 'étiquette à revérifier'} : ${off.slice(0, 3).map((o) => `« ${o.name} » ${nf(mine.get(o.id) || 0)} / ${nf(o.cardCount)}`).join(', ')}${off.length > 3 ? '…' : ''}`); }
+    // Écart d'étiquette : orange seulement s'il reste après une relecture (le jeu et la copie ne s'accordent pas) ; juste après une mise en vente
+    // ou une étiquette posée ailleurs, c'est passager (relu à la minute) : bleu.
+    else if (off.length) { const stuck = off.some((o) => { const l = tagSynced.get(o.id); return l && l.n === o.cardCount && Date.now() - l.t > 2 * 60000; }); if (stuck) cls = 'warn'; else if (cls === 'ok') cls = 'busy'; parts.push(`${off.length > 1 ? `${off.length} étiquettes à revérifier` : 'étiquette à revérifier'} : ${off.slice(0, 3).map((o) => `« ${o.name} » ${nf(mine.get(o.id) || 0)} / ${nf(o.cardCount)}`).join(', ')}${off.length > 3 ? '…' : ''}`); }
     else if (known.length) parts.push(`${plural(known.length, 'étiquette vérifiée', 'étiquettes vérifiées')}`);
     return { cls, title, text: parts.join(' · ') };
   }
