@@ -187,7 +187,11 @@
     const total = H.total ?? S.lastReal ?? 0;
     const lastFull = Math.max(S.fullAt, Date.now() - WMX.inventory.age());
     if (gap <= smallGap(total)) return Math.max(lastFull + SMALL_GAP_EVERY, (H.gapSince || Date.now()) + 30 * 60000);
-    return S.fullAt + 30 * 60000;
+    // Grand écart : il doit durer 2 min (des paquets ouverts donnent des dizaines de cartes que la lecture des nouvelles cartes ajoute en moins
+    // d'une minute : sans ce délai, chaque ouverture de paquets relançait une relecture complète).
+    // Copie très en retard (vue suspendue, voir reconcile) : tout de suite.
+    if (gap > Math.max(50, total * 0.02)) return S.fullAt + 30 * 60000;
+    return Math.max(S.fullAt + 30 * 60000, (H.gapSince || Date.now()) + 2 * 60000);
   }
   /** Nombre de cartes annoncé par le jeu ≠ copie (cartes parties ailleurs : vendues, échangées…) : relecture complète, selon fullDue. */
   function reconcile(realTotal) {
@@ -641,7 +645,7 @@
         verify();
         const inv = WMX.inventory;
         if (inv.isLoading()) return;
-        if (ready() && H.total != null) reconcile(H.total); // relecture lancée à l'heure annoncée par le bandeau (pas seulement au contrôle suivant, 5 min plus tard)
+        if (ready() && H.total != null && S.syncAt > H.totalAt && !S.syncing) reconcile(H.total); // seulement après une lecture des nouvelles cartes postérieure au nombre du jeu // relecture lancée à l'heure annoncée par le bandeau (pas seulement au contrôle suivant, 5 min plus tard)
         const last = inv.lastLoad?.();
         if (!ready() && last && !last.ok && Date.now() - last.at > 2 * 60000) { inv.reload(); return; }
         if (ready() && inv.age() > FULL_EVERY && Date.now() - S.fullAt > 30 * 60000) {

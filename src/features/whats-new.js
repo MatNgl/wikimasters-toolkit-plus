@@ -7,7 +7,7 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
-    { v: '1.1.37', title: 'Vue étendue : toute votre collection, vérifiée', items: [
+    { v: '1.1.38', title: 'Vue étendue : toute votre collection, vérifiée', items: [
       ['fix', 'Assistant de vente : une grande étiquette de vente (plusieurs milliers de cartes) est relue en entier, mais seulement quand c’est utile ; l’assistant ne fait plus réagir la protection du jeu.'],
       ['fix', 'Les cartes revenues d’une enchère sans acheteur réapparaissent tout de suite dans la vue étendue (avant : seulement à la relecture complète suivante).'],
       ['fix', 'Une carte mise en vente ou défaussée pendant la relecture de la collection ne fait plus disparaître la carte voisine de la vue étendue ; un petit écart avec le jeu ne relance plus de relecture complète en boucle.'],
