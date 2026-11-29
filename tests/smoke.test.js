@@ -2573,7 +2573,7 @@ test('statistiques d’ouverture : un paquet enregistré en détail (raretés, c
 });
 
 test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ; fenêtre : chiffres clés, chance (jauge, courbe, périodes), raretés obtenues et attendues', async () => {
-  const env = createEnv({ fetchImpl: async (u) => (/\/api\/cards/.test(String(u)) ? json({ total: 2800070, rarityCounts: { C: 2094437, PC: 469300, R: 163602, SR: 60210, UR: 10857, L: 1664 } }) : json({})) });
+  const env = createEnv({ fetchImpl: async (u) => (/\/api\/cards/.test(String(u)) ? json({ total: 2800079, rarityCounts: { C: 2094904, PC: 468940, R: 163529, SR: 60193, UR: 10848, L: 1665 } }) : json({})) });
   const { w, WMX } = env;
   const day = (offset) => { const d = new Date(); d.setDate(d.getDate() - offset); return d.toLocaleDateString('sv-SE'); };
   env.mem.history = { [day(1)]: { packs: 99, cards: 495, rarity: { C: 370, PC: 82, R: 30, SR: 10, UR: 3, L: 0 } }, [day(0)]: { packs: 11, cards: 55, rarity: { C: 40, PC: 9, R: 3, SR: 2, UR: 1, L: 0 } } };
@@ -2602,7 +2602,7 @@ test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ;
   assert.match(dlg.textContent, /joueurs sur 100/);
   assert.ok(dlg.querySelector('.wmx-ps-marker'), 'jauge');
   assert.equal(dlg.querySelectorAll('.wmx-ps-rar-row').length, 6, 'une ligne par rareté');
-  assert.match(dlg.textContent, /taux de tirage observés sur 12\s610 cartes/);
+  assert.match(dlg.textContent, /collection globale du jeu \(2\s800\s079 cartes\)/);
   assert.doesNotMatch(dlg.textContent, /σ|😔|·/, 'ni symbole mathématique, ni émoji, ni points de séparation');
   // Période « 100 derniers paquets » : la courbe (20 paquets détaillés) s'affiche.
   [...dlg.querySelectorAll('.wmx-ps-seg button')].find((b) => /100 derniers/.test(b.textContent)).click();

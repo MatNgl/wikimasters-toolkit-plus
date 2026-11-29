@@ -479,7 +479,7 @@ test('moyenne de repli (dernières ventes) : ventes de la semaine en cours, sino
   assert.deepEqual(s.UR, { average: 600, count: 0, latest: 700, carried: true, recent: true }, 'aucune vente cette semaine : les dernières');
 });
 
-test('statistiques d’ouverture : chances par rareté (taux de tirage observés), chance d’un tirage, zones, courbe, paquets par jour', () => {
+test('statistiques d’ouverture : chances par rareté (catalogue du jeu), chance d’un tirage, zones, courbe, paquets par jour', () => {
   const odds = L.packOdds();
   assert.ok(Math.abs(Object.values(odds).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'les chances font 100 %');
   assert.ok(odds.C > odds.PC && odds.PC > odds.R && odds.R > odds.SR && odds.SR > odds.UR && odds.UR > odds.L);
