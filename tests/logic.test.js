@@ -478,3 +478,27 @@ test('moyenne de repli (dernières ventes) : ventes de la semaine en cours, sino
   assert.deepEqual(s.L, { average: 5000, count: 2, latest: 5200, carried: false, recent: true }, 'semaine en cours seulement');
   assert.deepEqual(s.UR, { average: 600, count: 0, latest: 700, carried: true, recent: true }, 'aucune vente cette semaine : les dernières');
 });
+
+test('statistiques d’ouverture : chances par rareté (catalogue du jeu), chance d’un tirage, zones, courbe, paquets par jour', () => {
+  const odds = L.packOdds();
+  assert.ok(Math.abs(Object.values(odds).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'les chances font 100 %');
+  assert.ok(odds.C > odds.PC && odds.PC > odds.R && odds.R > odds.SR && odds.SR > odds.UR && odds.UR > odds.L);
+  assert.deepEqual(L.packOdds({ C: 0 }), odds, 'chiffres du jeu illisibles : valeurs connues');
+  // Tirage exactement dans la moyenne attendue → environ 50 %.
+  const n = 10000;
+  const avg = Object.fromEntries(Object.entries(odds).map(([r, p]) => [r, Math.round(n * p)]));
+  const mid = L.luckOf(avg);
+  assert.ok(mid.pct >= 45 && mid.pct <= 55, `moyenne : ${mid.pct}`);
+  assert.ok(Math.abs(mid.expected.UR - n * odds.UR) < 1e-6);
+  assert.ok(L.luckOf({ C: 5 }).pct < 20, 'un paquet de 5 communes : pas de chance');
+  assert.ok(L.luckOf({ C: 4, L: 1 }).pct > 90, 'une légendaire : très chanceux');
+  assert.equal(L.luckOf({}), null);
+  assert.deepEqual([L.luckZone(10).key, L.luckZone(30).key, L.luckZone(50).key, L.luckZone(70).key, L.luckZone(95).key], ['bad', 'low', 'mid', 'good', 'great']);
+  assert.deepEqual(L.packCounts([{ r: 'C,C,PC,R,SR' }, { r: 'C,C,C,C,UR' }]), { C: 6, PC: 1, R: 1, SR: 1, UR: 1, L: 0 });
+  const series = L.luckSeries([{ r: 'C,C,C,C,C' }, { r: 'C,C,C,C,L' }]);
+  assert.equal(series.length, 2);
+  assert.ok(series[1] > series[0], 'une légendaire fait monter la courbe');
+  assert.deepEqual(L.packDays({ '2026-11-28': { packs: 99 }, '2026-11-29': { packs: 11 }, '2026-11-20': { packs: 0 } }, '2026-11-29'),
+    { total: 110, first: '2026-11-28', days: 2, avg: 55, today: 11, record: { day: '2026-11-28', packs: 99 } });
+  assert.equal(L.packDays({}, '2026-11-29'), null);
+});

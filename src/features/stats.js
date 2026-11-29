@@ -18,6 +18,34 @@
   // raretés sous les yeux de l'utilisateur (une UR tirée se verrait dans le menu). Les paquets sont donc retenus (mémorisés, seule la rareté
   // de chaque carte) et comptés d'un coup à l'arrêt de l'ouverture auto.
   let holding = false;
+  let recordChain = Promise.resolve();
+  const PACK_LOG_MAX = 10000; // historique détaillé : les 10 000 derniers paquets (~60 octets chacun)
+  /**
+   * Résumé d'un paquet pour l'historique détaillé (panneau « Statistiques » de la page Paquets) : heure, raretés des cartes, cartes illustrées,
+   * cartes déjà possédées (null : inconnu) et paquet PRO du jour. « Déjà possédée » : le jeu renvoie avec le paquet les exemplaires possédés des
+   * cartes tirées (owned_copies) ; un exemplaire qui n'est pas l'un de ceux du paquet existait avant. Une carte tirée deux fois dans le même paquet
+   * compte aussi, la seconde fois.
+   */
+  function packEntry(cards, { pro = false, owned = null } = {}) {
+    const mine = new Set(cards.map((c) => c.user_card_id).filter(Boolean));
+    const seen = new Map();
+    let dup = Array.isArray(owned) ? 0 : null;
+    for (const c of cards) {
+      const n = seen.get(c.id) || 0;
+      seen.set(c.id, n + 1);
+      if (dup == null) continue;
+      const before = owned.filter((o) => o && o.card_id === c.id && !mine.has(o.id)).length;
+      if (before > 0 || n > 0) dup += 1;
+    }
+    return {
+      t: Date.now(),
+      r: cards.map((c) => WMX.normRarity(c.rarity) || '?').join(','),
+      img: cards.filter((c) => c.image_url && !c.hide_image && !c.nsfw_image).length,
+      dup,
+      pro: !!pro,
+    };
+  }
+  WMX.packEntry = packEntry;
   WMX.stats = {
     /** Retient les statistiques des paquets ouverts jusqu'à `release()`. */
     hold() { holding = true; },
@@ -27,14 +55,20 @@
       const held = await WMX.store.get('statsHeld', []);
       if (!held.length) return;
       await WMX.store.set('statsHeld', []);
-      for (const cards of held) await this.recordNow(cards);
+      for (const h of held) await (Array.isArray(h) ? this.recordNow(h) : this.recordNow(h.cards, h.entry)); // ancien format : raretés seules
     },
-    async record(cards) {
-      if (!holding) return this.recordNow(cards);
+    /** Paquet ouvert : statistiques du jour et historique détaillé. meta : { pro, owned } (voir packEntry). */
+    async record(cards, meta = {}) {
+      const entry = packEntry(cards, meta);
+      if (!holding) return this.recordNow(cards, entry);
       const held = await WMX.store.get('statsHeld', []);
-      held.push(cards.map((c) => ({ rarity: c.rarity })));
+      held.push({ cards: cards.map((c) => ({ rarity: c.rarity })), entry }); // l'heure du paquet est celle de son ouverture, pas de l'arrêt de l'auto
       await WMX.store.set('statsHeld', held);
     },
+    /** Historique par jour { 'AAAA-MM-JJ': { packs, cards, rarity } }. */
+    async history() { return WMX.store.get('history', {}); },
+    /** Historique détaillé, paquet par paquet (le plus ancien d'abord) : [{ t, r: 'C,C,PC,R,SR', img, dup, pro }]. */
+    async packs() { return WMX.store.get('packLog', []); },
     async get() { return WMX.store.get('stats', empty()); },
     async reset() { await WMX.store.set('stats', empty()); },
     /** Valeur (somme des moyennes du marché) d'un lot de `packs` paquets dont TOUS les prix sont connus. */
@@ -44,7 +78,13 @@
       s.valuedPacks = (s.valuedPacks || 0) + packs;
       await WMX.store.set('stats', s);
     },
-    async recordNow(cards) {
+    /** Enregistrements l'un après l'autre : deux paquets arrivés ensemble (paquet normal et PRO, ouverture en parallèle) ne s'écrasent plus. */
+    recordNow(cards, entry = null) {
+      const run = recordChain.then(() => this.recordOne(cards, entry), () => this.recordOne(cards, entry));
+      recordChain = run.catch(() => {});
+      return run;
+    },
+    async recordOne(cards, entry = null) {
       const s = await this.get();
       s.packs += 1;
       for (const c of cards) {
@@ -63,6 +103,12 @@
         if (r) d.rarity[r] += 1;
       }
       await WMX.store.set('history', h);
+      if (entry) {
+        const log = await WMX.store.get('packLog', []);
+        log.push(entry);
+        if (log.length > PACK_LOG_MAX) log.splice(0, log.length - PACK_LOG_MAX);
+        await WMX.store.set('packLog', log);
+      }
     },
     async exportCsv() {
       const h = await WMX.store.get('history', {});
@@ -82,8 +128,8 @@
       // Une réponse POST dont le chemin évoque l'ouverture d'un paquet et contenant des cartes.
       WMX.onApi(({ path, method, data }) => {
         if (method !== 'POST' || !/pull|pack|open|booster/i.test(path)) return;
-        const cards = WMX.findCards(data);
-        if (cards.length) WMX.stats.record(cards);
+        const cards = WMX.findCards(data?.cards || data);
+        if (cards.length) WMX.stats.record(cards, { pro: /pro-daily/.test(path), owned: Array.isArray(data?.owned_copies) ? data.owned_copies : null });
       });
     },
   });

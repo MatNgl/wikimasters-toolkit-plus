@@ -2545,4 +2545,66 @@ test('succès : un seul succès à réclamer — le bandeau le propose quand mê
   env3.close();
 });
 
+test('statistiques d’ouverture : un paquet enregistré en détail (raretés, cartes illustrées, déjà possédées d’après owned_copies, paquet PRO)', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, WMX } = env;
+  for (const f of WMX.features) if (f.name === 'stats') f.init();
+  const card = (id, rarity, img = true, ucid = `u-${id}`) => ({ id, rarity, image_url: img ? 'https://img/x.jpg' : '', hide_image: false, nsfw_image: false, user_card_id: ucid, wikipedia_title: `Carte ${id}` });
+  const cards = [card('a', 'commun'), card('b', 'commun', false), card('c', 'rare'), card('d', 'super_rare'), card('d', 'super_rare', true, 'u-d2')];
+  // « a » existait déjà (un autre exemplaire u-old) ; « d » est tirée deux fois dans le paquet (la seconde compte comme déjà possédée).
+  const owned = [{ id: 'u-old', card_id: 'a' }, { id: 'u-a', card_id: 'a' }, { id: 'u-b', card_id: 'b' }, { id: 'u-c', card_id: 'c' }, { id: 'u-d', card_id: 'd' }, { id: 'u-d2', card_id: 'd' }];
+  w.dispatchEvent(new w.CustomEvent('wmx:api', { detail: { url: '/api/packs/open', method: 'POST', status: 200, data: { cards, owned_copies: owned } } }));
+  w.dispatchEvent(new w.CustomEvent('wmx:api', { detail: { url: '/api/packs/pro-daily', method: 'POST', status: 200, data: { cards: [card('e', 'ultra_rare')], owned_copies: [{ id: 'u-e', card_id: 'e' }] } } }));
+  for (let i = 0; i < 30 && (env.mem.packLog || []).length < 2; i++) await sleep(50);
+  const [p1, p2] = env.mem.packLog;
+  assert.equal(p1.r, 'C,C,R,SR,SR');
+  assert.equal(p1.img, 4, 'une carte sans illustration');
+  assert.equal(p1.dup, 2, '« a » déjà possédée, et le second « d » du paquet');
+  assert.equal(p1.pro, false);
+  assert.equal(p2.pro, true, 'paquet PRO du jour reconnu');
+  assert.equal(env.mem.history[new Date().toLocaleDateString('sv-SE')].packs, 2, 'historique par jour toujours tenu');
+  env.close();
+});
+
+test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ; fenêtre : chiffres clés, chance (jauge, courbe, périodes), raretés obtenues et attendues', async () => {
+  const env = createEnv({ fetchImpl: async (u) => (/\/api\/cards/.test(String(u)) ? json({ total: 2800070, rarityCounts: { C: 2094437, PC: 469300, R: 163602, SR: 60210, UR: 10857, L: 1664 } }) : json({})) });
+  const { w, WMX } = env;
+  const day = (offset) => { const d = new Date(); d.setDate(d.getDate() - offset); return d.toLocaleDateString('sv-SE'); };
+  env.mem.history = { [day(1)]: { packs: 99, cards: 495, rarity: { C: 370, PC: 82, R: 30, SR: 10, UR: 3, L: 0 } }, [day(0)]: { packs: 11, cards: 55, rarity: { C: 40, PC: 9, R: 3, SR: 2, UR: 1, L: 0 } } };
+  const now = Date.now();
+  env.mem.packLog = Array.from({ length: 20 }, (_, i) => ({ t: now - (20 - i) * 60000, r: i === 5 ? 'C,C,PC,SR,UR' : 'C,C,C,PC,R', img: 3, dup: i % 4 === 0 ? 1 : 0, pro: false }));
+  w.history.pushState({}, '', '/pulls');
+  w.document.body.innerHTML = '<main><h1>Ouvrir un paquet</h1><p>Découvrez 5 nouvelles cartes</p><button>Comment ça marche ?</button><button>Ouvrir</button></main>';
+  for (const f of WMX.features) if (f.name === 'pack-stats') f.init();
+  const btn = w.document.querySelector('.wmx-ps-open');
+  assert.ok(btn, 'bouton ajouté');
+  assert.equal(btn.textContent, 'Statistiques');
+  assert.equal(btn.parentElement.previousElementSibling.textContent, 'Comment ça marche ?', 'juste sous « Comment ça marche ? »');
+  btn.click();
+  for (let i = 0; i < 40 && !w.document.querySelector('.wmx-ps'); i++) await sleep(50);
+  const dlg = w.document.querySelector('.wmx-ps');
+  assert.ok(dlg, 'fenêtre ouverte');
+  const kpis = [...dlg.querySelectorAll('.wmx-ps-kpi')].map((k) => k.textContent);
+  assert.match(kpis[0], /Paquets ouverts\s*110/);
+  assert.match(kpis[1], /Par jour\s*55/);
+  assert.match(kpis[1], /Aujourd’hui\s*11/);
+  assert.match(kpis[1], /Record\s*99 le/);
+  assert.match(kpis[2], /Cartes illustrées\s*60/);
+  assert.match(kpis[3], /Déjà possédées\s*5/);
+  assert.equal(dlg.querySelectorAll('.wmx-ps-kpi').length, 4, 'ni « que des communes », ni cartes enregistrées, ni shiny');
+  assert.ok(dlg.querySelector('.wmx-ps-verdict'), 'verdict de chance');
+  assert.match(dlg.textContent, /joueurs sur 100/);
+  assert.ok(dlg.querySelector('.wmx-ps-marker'), 'jauge');
+  assert.equal(dlg.querySelectorAll('.wmx-ps-rar-row').length, 6, 'une ligne par rareté');
+  assert.match(dlg.textContent, /2\s800\s070 cartes du jeu/);
+  assert.doesNotMatch(dlg.textContent, /σ|😔|·/, 'ni symbole mathématique, ni émoji, ni points de séparation');
+  // Période « 100 derniers paquets » : la courbe (20 paquets détaillés) s'affiche.
+  [...dlg.querySelectorAll('.wmx-ps-seg button')].find((b) => /100 derniers/.test(b.textContent)).click();
+  assert.ok(w.document.querySelector('.wmx-ps .wmx-ps-svg polyline'), 'courbe de la chance');
+  assert.match(w.document.querySelector('.wmx-ps-count').textContent, /20\s*paquets/);
+  w.document.querySelector('.wmx-ps .wmx-dlg-x').click();
+  assert.ok(!w.document.querySelector('.wmx-ps'), 'fermée');
+  env.close();
+});
+
 test.done();

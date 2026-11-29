@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WikiMasters Toolkit+",
-  "version": "1.1.40",
+  "version": "1.1.43",
   "description": "Prix du marché, ouverture de paquets en un clic, enchères automatiques et style de cartes pour WikiMasters.",
   "permissions": [
     "storage",
@@ -49,6 +49,7 @@
         "src/features/reveal.js",
         "src/features/settings-modal.js",
         "src/features/boosters.js",
+        "src/features/pack-stats.js",
         "src/features/prices.js",
         "src/features/quick-auction.js",
         "src/features/auto-sell.js",

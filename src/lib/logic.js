@@ -375,6 +375,81 @@
       return plan;
     },
     /** Stock maximum de paquets par défaut, tant que la page Paquets n'a pas été lue (le jeu affiche « N / M paquets » : M fait foi, 20 depuis nov. 2026). */
+    // --- Statistiques d'ouverture : chance et paquets par jour (panneau « Statistiques » de la page Paquets) -------------------------------
+    /**
+     * Chances de tirer chaque rareté : part de chaque rareté dans tout le catalogue du jeu (/api/cards, rarityCounts : 2 800 070 cartes le
+     * 29/11/2026), en supposant que chaque carte d'un paquet est tirée au hasard dans tout le catalogue. Remplacé par les chiffres du jour quand
+     * l'extension les a lus.
+     */
+    PACK_ODDS_COUNTS: { C: 2094437, PC: 469300, R: 163602, SR: 60210, UR: 10857, L: 1664 },
+    packOdds(counts = L.PACK_ODDS_COUNTS) {
+      const R = ['C', 'PC', 'R', 'SR', 'UR', 'L'];
+      const ok = counts && R.every((r) => Number(counts[r]) > 0);
+      const src = ok ? counts : L.PACK_ODDS_COUNTS;
+      const total = R.reduce((s, r) => s + Number(src[r]), 0);
+      return Object.fromEntries(R.map((r) => [r, Number(src[r]) / total]));
+    },
+    /** Raretés d'un paquet de l'historique (« C,C,PC,R,SR ») comptées : { C: 2, PC: 1, … }. */
+    packCounts(entries) {
+      const out = { C: 0, PC: 0, R: 0, SR: 0, UR: 0, L: 0 };
+      for (const e of entries || []) for (const r of String(e?.r || '').split(',')) if (r in out) out[r] += 1;
+      return out;
+    },
+    /** Loi normale : part des valeurs sous z (approximation à 1e-7 près). */
+    normalCdf(z) {
+      const t = 1 / (1 + 0.2316419 * Math.abs(z));
+      const d = 0.3989422804014327 * Math.exp((-z * z) / 2);
+      const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+      return z >= 0 ? 1 - p : p;
+    },
+    /**
+     * Chance d'un ensemble de cartes tirées ({ C: n, PC: n, … }) comparée au hasard : chaque carte vaut d'autant plus qu'elle est rare (une carte
+     * deux fois plus rare vaut un point de plus), et le total est comparé à celui qu'auraient des joueurs ayant tiré autant de cartes. Rend
+     * { cards, pct : part des joueurs qui auraient fait MOINS bien (0 à 100), expected : cartes attendues par rareté }, ou null sans carte.
+     */
+    luckOf(counts, odds = L.packOdds()) {
+      const R = ['C', 'PC', 'R', 'SR', 'UR', 'L'];
+      const n = R.reduce((s, r) => s + (Number(counts?.[r]) || 0), 0);
+      if (!n) return null;
+      const w = Object.fromEntries(R.map((r) => [r, -Math.log2(odds[r])]));
+      const mu = R.reduce((s, r) => s + odds[r] * w[r], 0);
+      const v = R.reduce((s, r) => s + odds[r] * w[r] * w[r], 0) - mu * mu;
+      const got = R.reduce((s, r) => s + (Number(counts[r]) || 0) * w[r], 0);
+      const z = (got - n * mu) / Math.sqrt(n * v);
+      return { cards: n, pct: Math.max(0, Math.min(100, Math.round(L.normalCdf(z) * 100))), expected: Object.fromEntries(R.map((r) => [r, n * odds[r]])) };
+    },
+    /** Zone de la jauge de chance (5 zones de 20 points). */
+    luckZone(pct) {
+      if (pct < 20) return { key: 'bad', label: 'Pas de chance' };
+      if (pct < 40) return { key: 'low', label: 'Un peu en dessous' };
+      if (pct <= 60) return { key: 'mid', label: 'Dans la moyenne' };
+      if (pct <= 80) return { key: 'good', label: 'Chanceux' };
+      return { key: 'great', label: 'Très chanceux' };
+    },
+    /** Courbe de la chance au fil des paquets : après chaque paquet, la chance de tous les paquets jusque-là (pct). */
+    luckSeries(entries, odds = L.packOdds()) {
+      const acc = { C: 0, PC: 0, R: 0, SR: 0, UR: 0, L: 0 };
+      const out = [];
+      for (const e of entries || []) {
+        for (const r of String(e?.r || '').split(',')) if (r in acc) acc[r] += 1;
+        const l = L.luckOf(acc, odds);
+        if (l) out.push(l.pct);
+      }
+      return out;
+    },
+    /**
+     * Paquets par jour d'après l'historique { 'AAAA-MM-JJ': { packs } } : total, premier jour, moyenne par jour (du premier jour à aujourd'hui,
+     * jours sans paquet compris), paquets d'aujourd'hui, jour record. null sans paquet.
+     */
+    packDays(history, todayKey) {
+      const days = Object.keys(history || {}).filter((d) => (history[d]?.packs || 0) > 0).sort();
+      if (!days.length) return null;
+      const total = days.reduce((s, d) => s + history[d].packs, 0);
+      const dayMs = (k) => Date.UTC(Number(k.slice(0, 4)), Number(k.slice(5, 7)) - 1, Number(k.slice(8, 10)));
+      const span = Math.max(1, Math.round((dayMs(todayKey) - dayMs(days[0])) / 86400000) + 1);
+      const best = days.reduce((b, d) => (history[d].packs > history[b].packs ? d : b), days[0]);
+      return { total, first: days[0], days: span, avg: total / span, today: history[todayKey]?.packs || 0, record: { day: best, packs: history[best].packs } };
+    },
     PACK_MAX: 10,
     /** Stock maximum lisible (« M » de « N / M paquets »), borné ; sinon `fallback` (ou PACK_MAX). */
     packMax(v, fallback) { const n = Math.floor(Number(v)); return n >= 1 && n <= 200 ? n : (fallback > 0 ? fallback : L.PACK_MAX); },
