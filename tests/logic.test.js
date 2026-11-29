@@ -488,12 +488,20 @@ test('statistiques d’ouverture : chances par rareté (catalogue du jeu), chanc
   const n = 10000;
   const avg = Object.fromEntries(Object.entries(odds).map(([r, p]) => [r, Math.round(n * p)]));
   const mid = L.luckOf(avg);
-  assert.ok(mid.pct >= 45 && mid.pct <= 55, `moyenne : ${mid.pct}`);
+  assert.ok(mid.pct >= 45 && mid.pct <= 60, `moyenne : ${mid.pct}`);
   const tot = Object.values(avg).reduce((x, y) => x + y, 0);
   assert.ok(Math.abs(mid.expected.UR - tot * odds.UR) < 1e-6);
   assert.ok(L.luckOf({ C: 5 }).pct < 20, 'un paquet de 5 communes : pas de chance');
   assert.ok(L.luckOf({ C: 4, L: 1 }).pct > 90, 'une légendaire : très chanceux');
   assert.equal(L.luckOf({}), null);
+  // Points proportionnels à la rareté : le rang suit celui d'une simulation de joueurs (4 005 cartes réelles : environ 78 sur 100)…
+  const real = L.luckOf({ C: 2910, PC: 702, R: 273, SR: 97, UR: 21, L: 2 }).pct;
+  assert.ok(real >= 76 && real <= 80, `rang : ${real}`);
+  // … et quelques Ultra rares pèsent plus que beaucoup de Rares en plus.
+  const moreUr = L.luckOf({ C: 2900, PC: 702, R: 273, SR: 97, UR: 31, L: 2 }).pct;
+  const moreR = L.luckOf({ C: 2871, PC: 702, R: 312, SR: 97, UR: 21, L: 2 }).pct;
+  assert.ok(moreUr > moreR, `UR : ${moreUr}, Rares : ${moreR}`);
+  assert.equal(L.luckOf({ C: 5 }).pct, 12, 'cinq communes : moitié des paquets identiques comptée');
   assert.deepEqual([L.luckZone(10).key, L.luckZone(30).key, L.luckZone(50).key, L.luckZone(70).key, L.luckZone(95).key], ['bad', 'low', 'mid', 'good', 'great']);
   assert.deepEqual(L.packCounts([{ r: 'C,C,PC,R,SR' }, { r: 'C,C,C,C,UR' }]), { C: 6, PC: 1, R: 1, SR: 1, UR: 1, L: 0 });
   const series = L.luckSeries([{ r: 'C,C,C,C,C' }, { r: 'C,C,C,C,L' }]);

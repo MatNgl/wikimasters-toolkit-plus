@@ -52,6 +52,7 @@
       for (const r of R) counts[r] = Math.max(0, counts[r] - minus[r]);
       return { counts, packs: Math.max(0, packs - pro.length) };
     };
+    const daily = (keys) => [...keys].sort().map((day) => ({ day, ...fromHistory([day]) })).filter((d) => d.packs > 0);
     // Paquet par paquet quand l'historique détaillé couvre toute la période ; sinon (paquets ouverts avant la version 1.1.41) le total par jour.
     const logFirst = log.length ? log[0].t : Infinity;
     if (p === 'last100') { const e = normal.slice(-100); return { counts: L.packCounts(e), packs: e.length, entries: e }; }
@@ -59,11 +60,33 @@
       const start = p === 'today' ? dayStart.getTime() : weekStart;
       if (logFirst <= start || !Object.keys(history).length) { const e = since(start); return { counts: L.packCounts(e), packs: e.length, entries: e }; }
       const keys = Object.keys(history).filter((k) => new Date(`${k}T00:00:00`).getTime() >= start);
-      return { ...fromHistory(keys), entries: since(start) };
+      return { ...fromHistory(keys), entries: since(start), days: daily(keys) };
     }
     const keys = Object.keys(history);
     if (!keys.length) return { counts: L.packCounts(normal), packs: normal.length, entries: normal };
-    return { ...fromHistory(keys), entries: normal };
+    return { ...fromHistory(keys), entries: normal, days: daily(keys) };
+  }
+
+  /**
+   * Courbe d'une période. Paquet par paquet quand le détail la couvre entière ; sinon un point par jour d'après les totaux (chaque point reprend
+   * tout depuis le début de la période : le dernier est la chance affichée par la jauge). Un seul jour partiellement détaillé : les paquets détaillés.
+   */
+  function curveOf(s, odds) {
+    const partial = s.entries.length < s.packs;
+    if (partial && s.days?.length > 1) {
+      const acc = { C: 0, PC: 0, R: 0, SR: 0, UR: 0, L: 0 };
+      let packs = 0;
+      const points = s.days.map((d) => {
+        for (const r of R) acc[r] += d.counts[r];
+        packs += d.packs;
+        return { v: L.luckOf(acc, odds)?.pct ?? 50, tip: `Au ${dayLabel(d.day)}, après ${nf(packs)} paquets` };
+      });
+      return { title: 'Jour après jour', points, min: 2, first: dayLabel(s.days[0].day), last: dayLabel(s.days[s.days.length - 1].day),
+        note: 'Un point par jour : chacun reprend tous les paquets depuis le début de la période. Le détail paquet par paquet n’existe que depuis la version 1.1.41.' };
+    }
+    const points = L.luckSeries(s.entries, odds).map((v, i) => ({ v, tip: `Après ${nf(i + 1)} paquet${i ? 's' : ''}` }));
+    return { title: 'Au fil des paquets', points, min: 3, first: '1er paquet', last: `${nf(points.length)}e paquet`,
+      note: partial && points.length ? `La courbe montre les ${nf(points.length)} paquets enregistrés en détail, sur ${nf(s.packs)}.` : '' };
   }
 
   // --- Fenêtre ----------------------------------------------------------------------------------------------------------------------
@@ -89,16 +112,17 @@
       el('div', { class: 'wmx-ps-gauge-labels' }, ...zones.map(([k, t]) => el('span', { class: k === z ? 'on' : '' }, t))));
   }
 
-  /** Courbe de la chance au fil des paquets, avec les cinq zones en fond et le détail au survol. */
-  function chart(series) {
+  /** Courbe de la chance, avec les cinq zones en fond et le détail au survol. */
+  function chart({ points, min, first, last }) {
+    const series = points.map((p) => p.v);
     const W = 640, H = 170, P = 6;
     const svgNS = 'http://www.w3.org/2000/svg';
     const box = el('div', { class: 'wmx-ps-chart' });
-    if (series.length < 3) {
+    if (series.length < min) {
       box.append(el('p', { class: 'wmx-ps-empty' }, series.length ? 'La courbe apparaîtra après quelques paquets de plus.' : 'Aucun paquet enregistré sur cette période. La courbe se remplira au fil de vos prochains paquets.'));
       return box;
     }
-    // Au plus 320 points dessinés (les plus longues séries sont échantillonnées), chaque point garde son numéro de paquet.
+    // Au plus 320 points dessinés (les plus longues séries sont échantillonnées), chaque point garde sa légende.
     const step = Math.max(1, Math.ceil(series.length / 320));
     const pts = [];
     for (let i = 0; i < series.length; i += step) pts.push([i, series[i]]);
@@ -122,7 +146,7 @@
       cursor.setAttribute('x1', x(i)); cursor.setAttribute('x2', x(i));
       dot.setAttribute('cx', x(i)); dot.setAttribute('cy', y(v));
       tip.hidden = false;
-      tip.replaceChildren(el('b', {}, `Après ${nf(i + 1)} paquet${i ? 's' : ''}`), el('span', {}, `${L.luckZone(v).label} : ${shown(v)} sur 100`));
+      tip.replaceChildren(el('b', {}, points[i].tip), el('span', {}, `${L.luckZone(v).label} : ${shown(v)} sur 100`));
       tip.style.left = `${(x(i) / W) * 100}%`;
     };
     const reset = () => { cursor.style.display = 'none'; tip.hidden = true; dot.setAttribute('cx', x(series.length - 1)); dot.setAttribute('cy', y(series[series.length - 1])); };
@@ -132,7 +156,7 @@
       show(Math.max(0, Math.min(series.length - 1, i)));
     });
     svg.addEventListener('mouseleave', reset);
-    box.append(svg, tip, el('div', { class: 'wmx-ps-axis' }, el('span', {}, '1er paquet'), el('span', {}, `${nf(series.length)}e paquet`)));
+    box.append(svg, tip, el('div', { class: 'wmx-ps-axis' }, el('span', {}, first), el('span', {}, last)));
     return box;
   }
 
@@ -185,6 +209,8 @@
       const luck = L.luckOf(s.counts, odds);
       const seg = el('div', { class: 'wmx-ps-seg', role: 'tablist' }, ...PERIODS.map(([k, t]) => el('button', { type: 'button', role: 'tab', 'aria-selected': String(k === period), class: k === period ? 'on' : '',
         onclick: () => { period = k; try { localStorage.setItem('wmxPackStatsPeriod', k); } catch (_) { /* sans effet */ } draw(); } }, t)));
+      const curve = luck ? curveOf(s, odds) : null;
+      if (curve && period === 'last100' && s.packs < 100 && days && days.total > s.packs) curve.note = `Seuls ${nf(s.packs)} paquets sont enregistrés en détail pour l’instant (depuis la version 1.1.41).`;
       const luckBox = luck
         ? el('div', { class: 'wmx-ps-luck' },
           el('div', { class: 'wmx-ps-luck-head' },
@@ -192,8 +218,10 @@
               el('p', {}, `Vous avez eu plus de chance que ${shown(luck.pct)} joueurs sur 100 qui auraient ouvert autant de paquets.`)),
             el('div', { class: 'wmx-ps-count' }, el('b', {}, nf(s.packs)), el('span', {}, `paquet${s.packs > 1 ? 's' : ''}`))),
           gauge(luck.pct),
-          el('h4', {}, 'Au fil des paquets'),
-          chart(L.luckSeries(s.entries, odds)))
+          el('p', { class: 'wmx-ps-note wmx-ps-rule' }, `Chaque carte rapporte des points selon sa difficulté à obtenir : une Ultra rare vaut environ ${nf(odds.R / odds.UR)} Rares, une Légendaire environ ${nf(odds.R / odds.L)}. Votre total est comparé à celui de joueurs ayant ouvert autant de cartes.`),
+          el('h4', {}, curve.title),
+          chart(curve),
+          curve.note ? el('p', { class: 'wmx-ps-note wmx-ps-curve-note' }, curve.note) : '')
         : el('p', { class: 'wmx-ps-empty' }, 'Aucun paquet ouvert sur cette période.');
 
       // 3) Raretés

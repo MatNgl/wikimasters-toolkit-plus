@@ -2600,14 +2600,25 @@ test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ;
   assert.equal(dlg.querySelectorAll('.wmx-ps-kpi').length, 4, 'ni « que des communes », ni cartes enregistrées, ni shiny');
   assert.ok(dlg.querySelector('.wmx-ps-verdict'), 'verdict de chance');
   assert.match(dlg.textContent, /joueurs sur 100/);
+  assert.match(dlg.textContent, /une Ultra rare vaut environ 15 Rares, une Légendaire environ 98/);
   assert.ok(dlg.querySelector('.wmx-ps-marker'), 'jauge');
   assert.equal(dlg.querySelectorAll('.wmx-ps-rar-row').length, 6, 'une ligne par rareté');
   assert.match(dlg.textContent, /collection globale du jeu \(2\s800\s079 cartes\)/);
   assert.doesNotMatch(dlg.textContent, /σ|😔|·/, 'ni symbole mathématique, ni émoji, ni points de séparation');
+  // « Tout l'historique » : 110 paquets mais 20 détaillés seulement → un point par jour, qui finit sur la chance de la jauge.
+  assert.match(dlg.querySelector('.wmx-ps-luck h4').textContent, /Jour après jour/);
+  assert.equal(dlg.querySelector('.wmx-ps-svg polyline').getAttribute('points').split(' ').length, 2, 'deux jours, deux points');
+  assert.match(dlg.querySelector('.wmx-ps-curve-note').textContent, /Un point par jour/);
   // Période « 100 derniers paquets » : la courbe (20 paquets détaillés) s'affiche.
   [...dlg.querySelectorAll('.wmx-ps-seg button')].find((b) => /100 derniers/.test(b.textContent)).click();
   assert.ok(w.document.querySelector('.wmx-ps .wmx-ps-svg polyline'), 'courbe de la chance');
   assert.match(w.document.querySelector('.wmx-ps-count').textContent, /20\s*paquets/);
+  assert.match(w.document.querySelector('.wmx-ps .wmx-ps-luck h4').textContent, /Au fil des paquets/);
+  assert.equal(w.document.querySelector('.wmx-ps .wmx-ps-svg polyline').getAttribute('points').split(' ').length, 20, 'un point par paquet détaillé');
+  assert.match(w.document.querySelector('.wmx-ps-curve-note').textContent, /Seuls 20 paquets/);
+  // « Aujourd'hui » : 11 paquets d'après les totaux, tous détaillés ou non selon l'heure : la courbe reste paquet par paquet.
+  [...w.document.querySelectorAll('.wmx-ps-seg button')].find((b) => /Aujourd/.test(b.textContent)).click();
+  assert.match(w.document.querySelector('.wmx-ps .wmx-ps-luck h4').textContent, /Au fil des paquets/);
   w.document.querySelector('.wmx-ps .wmx-dlg-x').click();
   assert.ok(!w.document.querySelector('.wmx-ps'), 'fermée');
   env.close();

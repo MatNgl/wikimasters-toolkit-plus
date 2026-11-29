@@ -402,21 +402,52 @@
       const p = d * t * (0.31938153 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
       return z >= 0 ? 1 - p : p;
     },
+    /** Chances de chaque nombre de succès pour `m` tirages à la probabilité `q` : [[k, chance]], les cas négligeables écartés. */
+    binomial(m, q) {
+      if (m <= 0 || q <= 0) return [[0, 1]];
+      if (q >= 1) return [[m, 1]];
+      // Parti du cas le plus probable (jamais nul, même sur des dizaines de milliers de cartes), puis ramené à un total de 1.
+      const mode = Math.min(m, Math.floor((m + 1) * q));
+      const odd = q / (1 - q);
+      const out = [[mode, 1]];
+      let sum = 1;
+      for (let k = mode, v = 1; k < m && v > 1e-6; k += 1) { v *= ((m - k) / (k + 1)) * odd; out.push([k + 1, v]); sum += v; }
+      for (let k = mode, v = 1; k > 0 && v > 1e-6; k -= 1) { v *= k / ((m - k + 1) * odd); out.push([k - 1, v]); sum += v; }
+      for (const e of out) e[1] /= sum;
+      return out;
+    },
     /**
-     * Chance d'un ensemble de cartes tirées ({ C: n, PC: n, … }) comparée au hasard : chaque carte vaut d'autant plus qu'elle est rare (une carte
-     * deux fois plus rare vaut un point de plus), et le total est comparé à celui qu'auraient des joueurs ayant tiré autant de cartes. Rend
-     * { cards, pct : part des joueurs qui auraient fait MOINS bien (0 à 100), expected : cartes attendues par rareté }, ou null sans carte.
+     * Chance d'un ensemble de cartes tirées ({ C: n, PC: n, … }) comparée au hasard. Chaque carte rapporte des points en proportion de sa
+     * difficulté à obtenir (1 / sa chance) : une carte 100 fois plus rare vaut 100 fois plus, les Ultra rares et Légendaires pèsent donc le plus.
+     * Le total est classé parmi ceux de joueurs ayant tiré autant de cartes : { cards, pct : part des joueurs qui auraient fait MOINS bien
+     * (égalités comptées pour moitié, 0 à 100), expected : cartes attendues par rareté }, ou null sans carte.
+     * Avec de tels points, quelques cartes très rares font l'essentiel du total : une loi normale classerait mal. Les nombres de Légendaires et
+     * d'Ultra rares sont donc énumérés un par un (Super rares, Rares et Peu communes aussi tant qu’on en attend moins de 8) ; seul le reste,
+     * nombreux, est approché par une loi normale.
      */
     luckOf(counts, odds = L.packOdds()) {
       const R = ['C', 'PC', 'R', 'SR', 'UR', 'L'];
       const n = R.reduce((s, r) => s + (Number(counts?.[r]) || 0), 0);
       if (!n) return null;
-      const w = Object.fromEntries(R.map((r) => [r, -Math.log2(odds[r])]));
-      const mu = R.reduce((s, r) => s + odds[r] * w[r], 0);
-      const v = R.reduce((s, r) => s + odds[r] * w[r] * w[r], 0) - mu * mu;
-      const got = R.reduce((s, r) => s + (Number(counts[r]) || 0) * w[r], 0);
-      const z = (got - n * mu) / Math.sqrt(n * v);
-      return { cards: n, pct: Math.max(0, Math.min(100, Math.round(L.normalCdf(z) * 100))), expected: Object.fromEntries(R.map((r) => [r, n * odds[r]])) };
+      const order = ['L', 'UR', 'SR', 'R', 'PC', 'C']; // de la plus rare à la plus commune
+      const w = order.map((r) => 1 / odds[r]);
+      const got = order.reduce((s, r, i) => s + (Number(counts[r]) || 0) * w[i], 0);
+      // Part des joueurs sous `target` avec `m` cartes restantes à répartir entre les raretés order[i…] (chance totale `mass`).
+      const below = (i, m, target, mass) => {
+        if (i === order.length - 1) { const x = m * w[i]; return x < target - 1e-6 ? 1 : x <= target + 1e-6 ? 0.5 : 0; }
+        if (m === 0) return target > 1e-6 ? 1 : target >= -1e-6 ? 0.5 : 0;
+        if (i >= 2 && n * odds[order[i]] >= 8) { // assez de cartes de ces raretés : loi normale
+          let mu = 0;
+          let sq = 0;
+          for (let j = i; j < order.length; j += 1) { const q = odds[order[j]] / mass; mu += q * w[j]; sq += q * w[j] * w[j]; }
+          return L.normalCdf((target - m * mu) / Math.sqrt(m * (sq - mu * mu)));
+        }
+        let acc = 0;
+        for (const [k, chance] of L.binomial(m, odds[order[i]] / mass)) acc += chance * below(i + 1, m - k, target - k * w[i], mass - odds[order[i]]);
+        return acc;
+      };
+      const share = below(0, n, got, 1);
+      return { cards: n, pct: Math.max(0, Math.min(100, Math.round(share * 100))), expected: Object.fromEntries(R.map((r) => [r, n * odds[r]])) };
     },
     /** Zone de la jauge de chance (5 zones de 20 points). */
     luckZone(pct) {
