@@ -3,7 +3,7 @@
 //  2) votre chance : une jauge (de « Pas de chance » à « Très chanceux ») et sa courbe au fil des paquets, sur la période choisie ;
 //  3) les raretés obtenues comparées à celles attendues par le hasard.
 // Données : l'historique par jour (stats.js, depuis l'installation) et l'historique détaillé paquet par paquet (stats.js, packLog). « Attendu » :
-// part de chaque rareté dans tout le catalogue du jeu (/api/cards, rarityCounts), relue une fois par jour.
+// taux de tirage observés (logic.js, PACK_DRAWS).
 (() => {
   const { el } = WMX.dom;
   const L = WMX.logic;
@@ -17,24 +17,6 @@
   const PERIODS = [['all', 'Tout l’historique'], ['last100', '100 derniers paquets'], ['week', '7 derniers jours'], ['today', 'Aujourd’hui']];
   let period = 'all';
   try { period = localStorage.getItem('wmxPackStatsPeriod') || 'all'; } catch (_) { /* stockage indisponible */ }
-
-  /** Part de chaque rareté dans le catalogue du jeu : relue au plus une fois par jour (une requête), sinon valeurs connues. */
-  async function catalog() {
-    const saved = await WMX.store.get('catalogCounts', null);
-    if (saved?.counts && Date.now() - (saved.t || 0) < 24 * 3600000) return saved;
-    try {
-      const r = await fetch('/api/cards?page=0&sort=rarity');
-      if (r.ok) {
-        const j = await r.json();
-        if (j?.rarityCounts && Number(j.total) > 0) {
-          const c = { t: Date.now(), counts: j.rarityCounts, total: Number(j.total) };
-          WMX.store.set('catalogCounts', c);
-          return c;
-        }
-      }
-    } catch (_) { /* jeu injoignable : valeurs connues */ }
-    return saved?.counts ? saved : { counts: L.PACK_ODDS_COUNTS, total: Object.values(L.PACK_ODDS_COUNTS).reduce((a, b) => a + b, 0) };
-  }
 
   /** Cartes de la période choisie : raretés comptées, paquets, et paquets détaillés (pour la courbe). Le paquet PRO du jour n'entre pas dans la chance. */
   function slice(p, history, log) {
@@ -161,8 +143,9 @@
 
   async function open() {
     if (back) return;
-    const [history, log, cat, held] = await Promise.all([WMX.stats.history(), WMX.stats.packs(), catalog(), WMX.stats.heldCount()]);
-    const odds = L.packOdds(cat.counts);
+    const [history, log, held] = await Promise.all([WMX.stats.history(), WMX.stats.packs(), WMX.stats.heldCount()]);
+    const odds = L.packOdds();
+    const drawn = Object.values(L.PACK_DRAWS).reduce((x, y) => x + y, 0);
     const days = L.packDays(history, today());
     const body = el('div', { class: 'wmx-ps-body' });
     const draw = () => {
@@ -202,7 +185,7 @@
         el('section', { class: 'wmx-ps-sec' }, kpis, heldNote, note),
         el('section', { class: 'wmx-ps-sec' }, el('div', { class: 'wmx-ps-sec-head' }, el('h3', {}, 'Votre chance'), seg), luckBox),
         luck ? el('section', { class: 'wmx-ps-sec' }, el('div', { class: 'wmx-ps-sec-head' }, el('h3', {}, 'Raretés obtenues et attendues')), rar,
-          el('p', { class: 'wmx-ps-note' }, `« Attendues » : ce que donnerait le hasard, d’après la part de chaque rareté parmi les ${nf(cat.total)} cartes du jeu. Le paquet PRO du jour n’est pas compté dans la chance (à partir de la version 1.1.41).`)) : '');
+          el('p', { class: 'wmx-ps-note' }, `« Attendues » : ce que donnerait le hasard, d’après les taux de tirage observés sur ${nf(drawn)} cartes (${nf(drawn / 5)} paquets). Le paquet PRO du jour n’est pas compté dans la chance (à partir de la version 1.1.41).`)) : '');
     };
     draw();
     const dlg = el('div', { class: 'wmx-dlg wmx-ps', role: 'dialog', 'aria-label': 'Statistiques d’ouverture' },
@@ -239,5 +222,5 @@
       place();
     },
   });
-  WMX.packStats = { open, place, slice, catalog };
+  WMX.packStats = { open, place, slice };
 })();

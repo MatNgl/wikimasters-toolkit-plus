@@ -2602,7 +2602,7 @@ test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ;
   assert.match(dlg.textContent, /joueurs sur 100/);
   assert.ok(dlg.querySelector('.wmx-ps-marker'), 'jauge');
   assert.equal(dlg.querySelectorAll('.wmx-ps-rar-row').length, 6, 'une ligne par rareté');
-  assert.match(dlg.textContent, /2\s800\s070 cartes du jeu/);
+  assert.match(dlg.textContent, /taux de tirage observés sur 12\s610 cartes/);
   assert.doesNotMatch(dlg.textContent, /σ|😔|·/, 'ni symbole mathématique, ni émoji, ni points de séparation');
   // Période « 100 derniers paquets » : la courbe (20 paquets détaillés) s'affiche.
   [...dlg.querySelectorAll('.wmx-ps-seg button')].find((b) => /100 derniers/.test(b.textContent)).click();

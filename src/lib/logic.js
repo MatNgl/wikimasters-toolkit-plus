@@ -377,15 +377,15 @@
     /** Stock maximum de paquets par défaut, tant que la page Paquets n'a pas été lue (le jeu affiche « N / M paquets » : M fait foi, 20 depuis nov. 2026). */
     // --- Statistiques d'ouverture : chance et paquets par jour (panneau « Statistiques » de la page Paquets) -------------------------------
     /**
-     * Chances de tirer chaque rareté : part de chaque rareté dans tout le catalogue du jeu (/api/cards, rarityCounts : 2 800 070 cartes le
-     * 29/11/2026), en supposant que chaque carte d'un paquet est tirée au hasard dans tout le catalogue. Remplacé par les chiffres du jour quand
-     * l'extension les a lus.
+     * Chances de tirer chaque rareté : taux OBSERVÉS sur 12 610 cartes tirées (2 522 paquets, deux comptes, nov. 2026). La part de chaque rareté dans
+     * le catalogue du jeu ne convient pas : le jeu donne plus d'Ultra rares (0,53 % contre 0,39 % du catalogue), de Rares et de Peu communes, et avec
+     * elle tout joueur paraissait « Très chanceux » (99 sur 100) dès quelques centaines de paquets.
      */
-    PACK_ODDS_COUNTS: { C: 2094437, PC: 469300, R: 163602, SR: 60210, UR: 10857, L: 1664 },
-    packOdds(counts = L.PACK_ODDS_COUNTS) {
+    PACK_DRAWS: { C: 9237, PC: 2214, R: 810, SR: 274, UR: 67, L: 8 },
+    packOdds(counts = L.PACK_DRAWS) {
       const R = ['C', 'PC', 'R', 'SR', 'UR', 'L'];
       const ok = counts && R.every((r) => Number(counts[r]) > 0);
-      const src = ok ? counts : L.PACK_ODDS_COUNTS;
+      const src = ok ? counts : L.PACK_DRAWS;
       const total = R.reduce((s, r) => s + Number(src[r]), 0);
       return Object.fromEntries(R.map((r) => [r, Number(src[r]) / total]));
     },

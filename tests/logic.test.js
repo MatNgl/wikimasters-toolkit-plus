@@ -479,7 +479,7 @@ test('moyenne de repli (dernières ventes) : ventes de la semaine en cours, sino
   assert.deepEqual(s.UR, { average: 600, count: 0, latest: 700, carried: true, recent: true }, 'aucune vente cette semaine : les dernières');
 });
 
-test('statistiques d’ouverture : chances par rareté (catalogue du jeu), chance d’un tirage, zones, courbe, paquets par jour', () => {
+test('statistiques d’ouverture : chances par rareté (taux de tirage observés), chance d’un tirage, zones, courbe, paquets par jour', () => {
   const odds = L.packOdds();
   assert.ok(Math.abs(Object.values(odds).reduce((a, b) => a + b, 0) - 1) < 1e-9, 'les chances font 100 %');
   assert.ok(odds.C > odds.PC && odds.PC > odds.R && odds.R > odds.SR && odds.SR > odds.UR && odds.UR > odds.L);
@@ -489,7 +489,8 @@ test('statistiques d’ouverture : chances par rareté (catalogue du jeu), chanc
   const avg = Object.fromEntries(Object.entries(odds).map(([r, p]) => [r, Math.round(n * p)]));
   const mid = L.luckOf(avg);
   assert.ok(mid.pct >= 45 && mid.pct <= 55, `moyenne : ${mid.pct}`);
-  assert.ok(Math.abs(mid.expected.UR - n * odds.UR) < 1e-6);
+  const tot = Object.values(avg).reduce((x, y) => x + y, 0);
+  assert.ok(Math.abs(mid.expected.UR - tot * odds.UR) < 1e-6);
   assert.ok(L.luckOf({ C: 5 }).pct < 20, 'un paquet de 5 communes : pas de chance');
   assert.ok(L.luckOf({ C: 4, L: 1 }).pct > 90, 'une légendaire : très chanceux');
   assert.equal(L.luckOf({}), null);
