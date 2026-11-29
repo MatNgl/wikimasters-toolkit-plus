@@ -7,6 +7,9 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
+    { v: '1.1.49', title: 'Statistiques : courbe et jauge d’accord', items: [
+      ['fix', 'La courbe finit sur le même chiffre que la jauge, même quand une partie des paquets de la période n’a pas de détail ; sa bulle ne dépasse plus de la fenêtre.'],
+    ] },
     { v: '1.1.48', title: 'Statistiques : les cartes très rares comptent davantage', items: [
       ['better', 'Page Paquets, « Statistiques » : votre chance donne le plus de poids aux Ultra rares et aux Légendaires. Quelques Rares de plus que prévu ne suffisent plus à vous classer « Très chanceux ».'],
       ['fix', 'La courbe change avec la période choisie : jour par jour quand vos paquets les plus anciens n’ont pas de détail.'],

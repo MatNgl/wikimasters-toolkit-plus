@@ -2624,4 +2624,29 @@ test('page Paquets : bouton « Statistiques » sous « Comment ça marche ? » ;
   env.close();
 });
 
+test('statistiques : un jour partiellement détaillé, la courbe part des paquets sans détail et finit sur le chiffre de la jauge', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, WMX } = env;
+  const today = new Date().toLocaleDateString('sv-SE');
+  // 30 paquets aujourd'hui (dont une Légendaire, ouverte avant le détail), les 5 derniers seulement sont détaillés.
+  env.mem.history = { [today]: { packs: 30, cards: 150, rarity: { C: 109, PC: 27, R: 10, SR: 3, UR: 0, L: 1 } } };
+  env.mem.packLog = Array.from({ length: 5 }, (_, i) => ({ t: Date.now() - (5 - i), r: 'C,C,C,PC,PC', img: 2, dup: 0, pro: false }));
+  w.history.pushState({}, '', '/pulls');
+  w.document.body.innerHTML = '<main><button>Comment ça marche ?</button></main>';
+  for (const f of WMX.features) if (f.name === 'pack-stats') f.init();
+  w.document.querySelector('.wmx-ps-open').click();
+  for (let i = 0; i < 40 && !w.document.querySelector('.wmx-ps'); i++) await sleep(50);
+  const dlg = w.document.querySelector('.wmx-ps');
+  [...dlg.querySelectorAll('.wmx-ps-seg button')].find((b) => /Aujourd/.test(b.textContent)).click();
+  const pts = dlg.querySelector('.wmx-ps-svg polyline').getAttribute('points').split(' ');
+  assert.equal(pts.length, 6, 'un point de départ puis un par paquet détaillé');
+  const shown = Number(dlg.querySelector('.wmx-ps-marker b').textContent);
+  const lastY = Number(pts[pts.length - 1].split(',')[1]);
+  const end = Math.round((1 - (lastY - 6) / 158) * 100); // y du dernier point → chance
+  assert.ok(Math.abs(end - shown) <= 1, `courbe ${end}, jauge ${shown}`);
+  assert.match(dlg.querySelector('.wmx-ps-axis').textContent, /25 premiers paquets30e paquet/);
+  assert.match(dlg.querySelector('.wmx-ps-curve-note').textContent, /vos 25 premiers paquets/);
+  env.close();
+});
+
 test.done();

@@ -84,9 +84,23 @@
       return { title: 'Jour après jour', points, min: 2, first: dayLabel(s.days[0].day), last: dayLabel(s.days[s.days.length - 1].day),
         note: 'Un point par jour : chacun reprend tous les paquets depuis le début de la période. Le détail paquet par paquet n’existe que depuis la version 1.1.41.' };
     }
-    const points = L.luckSeries(s.entries, odds).map((v, i) => ({ v, tip: `Après ${nf(i + 1)} paquet${i ? 's' : ''}` }));
-    return { title: 'Au fil des paquets', points, min: 3, first: '1er paquet', last: `${nf(points.length)}e paquet`,
-      note: partial && points.length ? `La courbe montre les ${nf(points.length)} paquets enregistrés en détail, sur ${nf(s.packs)}.` : '' };
+    // Un point par paquet. Les paquets sans détail (ouverts avant les paquets détaillés) comptent ensemble, en point de départ : la courbe porte
+    // ainsi sur les mêmes paquets que la jauge et finit sur le même chiffre.
+    const before = partial && s.entries.length ? s.packs - s.entries.length : 0;
+    const acc = { C: 0, PC: 0, R: 0, SR: 0, UR: 0, L: 0 };
+    if (before) { const detailed = L.packCounts(s.entries); for (const r of R) acc[r] = Math.max(0, s.counts[r] - detailed[r]); }
+    const points = [];
+    const start = before ? L.luckOf(acc, odds) : null;
+    if (start) points.push({ v: start.pct, tip: `Après les ${nf(before)} premiers paquets` });
+    s.entries.forEach((e, i) => {
+      const c = L.packCounts([e]);
+      for (const r of R) acc[r] += c[r];
+      const luck = L.luckOf(acc, odds);
+      if (luck) points.push({ v: luck.pct, tip: `Après ${nf(before + i + 1)} paquet${before + i ? 's' : ''}` });
+    });
+    const total = before + s.entries.length;
+    return { title: 'Au fil des paquets', points, min: before ? 2 : 3, first: before ? `${nf(before)} premiers paquets` : '1er paquet', last: `${nf(total)}e paquet`,
+      note: before ? `Le premier point regroupe vos ${nf(before)} premiers paquets, qui n’ont pas de détail ; ensuite, un point par paquet.` : '' };
   }
 
   // --- Fenêtre ----------------------------------------------------------------------------------------------------------------------
@@ -148,6 +162,7 @@
       tip.hidden = false;
       tip.replaceChildren(el('b', {}, points[i].tip), el('span', {}, `${L.luckZone(v).label} : ${shown(v)} sur 100`));
       tip.style.left = `${(x(i) / W) * 100}%`;
+      tip.style.transform = `translateX(-${(x(i) / W) * 100}%)`; // à gauche du curseur au bord droit, à droite au bord gauche
     };
     const reset = () => { cursor.style.display = 'none'; tip.hidden = true; dot.setAttribute('cx', x(series.length - 1)); dot.setAttribute('cy', y(series[series.length - 1])); };
     svg.addEventListener('mousemove', (e) => {
