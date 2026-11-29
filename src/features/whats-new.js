@@ -7,7 +7,7 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
-    { v: '1.1.43', title: 'Statistiques d’ouverture', items: [
+    { v: '1.1.44', title: 'Statistiques d’ouverture', items: [
       ['new', 'Page Paquets : un bouton « Statistiques » sous « Comment ça marche ? ». Paquets ouverts et par jour, cartes illustrées et déjà possédées, votre chance avec sa courbe, et les raretés obtenues comparées au hasard.'],
     ] },
     { v: '1.1.40', title: 'Vue étendue : toute votre collection, vérifiée', items: [

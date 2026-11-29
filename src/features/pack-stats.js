@@ -161,7 +161,7 @@
 
   async function open() {
     if (back) return;
-    const [history, log, cat] = await Promise.all([WMX.stats.history(), WMX.stats.packs(), catalog()]);
+    const [history, log, cat, held] = await Promise.all([WMX.stats.history(), WMX.stats.packs(), catalog(), WMX.stats.heldCount()]);
     const odds = L.packOdds(cat.counts);
     const days = L.packDays(history, today());
     const body = el('div', { class: 'wmx-ps-body' });
@@ -177,6 +177,7 @@
         kpi('Par jour', days ? nf(days.avg, days.avg < 10 ? 1 : 0) : '0', days ? [['Aujourd’hui', nf(days.today)], ['Record', `${nf(days.record.packs)} le ${dayLabel(days.record.day)}`]] : [], 'Moyenne du premier jour à aujourd’hui, jours sans paquet compris.'),
         kpi('Cartes illustrées', logged ? nf(img) : '—', logged ? [['Part des cartes', `${nf((img / logged) * 100)} %`], ['Sans illustration', nf(logged - img)]] : ['Compté à partir de vos prochains paquets'], partial ? `Sur les ${nf(log.length)} paquets enregistrés en détail (depuis la version 1.1.41).` : ''),
         kpi('Déjà possédées', dupKnown.length ? nf(dup) : '—', dupKnown.length ? [['Part des cartes', `${nf((dup / Math.max(1, dupKnown.length * 5)) * 100)} %`]] : ['Compté à partir de vos prochains paquets'], 'Cartes tirées que vous aviez déjà au moment de l’ouverture.'));
+      const heldNote = held ? el('p', { class: 'wmx-ps-note wmx-ps-held' }, `${nf(held)} paquet${held > 1 ? 's' : ''} ouvert${held > 1 ? 's' : ''} par l’ouverture automatique ${held > 1 ? 'seront comptés' : 'sera compté'} quand vous l’arrêterez : leurs cartes, mises de côté, ne sont pas encore révélées.`) : '';
       const note = partial && log.length ? el('p', { class: 'wmx-ps-note' }, `Cartes illustrées et déjà possédées : comptées sur vos ${nf(log.length)} derniers paquets, enregistrés en détail depuis la version 1.1.41.`) : '';
 
       // 2) Chance
@@ -198,7 +199,7 @@
       // 3) Raretés
       const rar = luck ? rarityRows(s.counts, luck.expected) : '';
       body.replaceChildren(
-        el('section', { class: 'wmx-ps-sec' }, kpis, note),
+        el('section', { class: 'wmx-ps-sec' }, kpis, heldNote, note),
         el('section', { class: 'wmx-ps-sec' }, el('div', { class: 'wmx-ps-sec-head' }, el('h3', {}, 'Votre chance'), seg), luckBox),
         luck ? el('section', { class: 'wmx-ps-sec' }, el('div', { class: 'wmx-ps-sec-head' }, el('h3', {}, 'Raretés obtenues et attendues')), rar,
           el('p', { class: 'wmx-ps-note' }, `« Attendues » : ce que donnerait le hasard, d’après la part de chaque rareté parmi les ${nf(cat.total)} cartes du jeu. Le paquet PRO du jour n’est pas compté dans la chance (à partir de la version 1.1.41).`)) : '');

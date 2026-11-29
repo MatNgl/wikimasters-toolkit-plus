@@ -60,11 +60,17 @@
     /** Paquet ouvert : statistiques du jour et historique détaillé. meta : { pro, owned } (voir packEntry). */
     async record(cards, meta = {}) {
       const entry = packEntry(cards, meta);
-      if (!holding) return this.recordNow(cards, entry);
+      // Seuls les paquets ouverts PAR l'ouverture auto attendent son arrêt (leurs cartes ne sont pas encore montrées). Avant, tant que l'auto
+      // était allumée, même les paquets ouverts à la main n'étaient comptés nulle part (« Aujourd'hui : 0 » après deux paquets).
+      if (!holding || !this.autoOpening) return this.recordNow(cards, entry);
       const held = await WMX.store.get('statsHeld', []);
       held.push({ cards: cards.map((c) => ({ rarity: c.rarity })), entry }); // l'heure du paquet est celle de son ouverture, pas de l'arrêt de l'auto
       await WMX.store.set('statsHeld', held);
     },
+    /** Vrai pendant qu'un paquet est ouvert par l'ouverture auto (boosters.js). */
+    autoOpening: false,
+    /** Paquets de l'ouverture auto en attente (comptés à son arrêt). */
+    async heldCount() { return (await WMX.store.get('statsHeld', [])).length; },
     /** Historique par jour { 'AAAA-MM-JJ': { packs, cards, rarity } }. */
     async history() { return WMX.store.get('history', {}); },
     /** Historique détaillé, paquet par paquet (le plus ancien d'abord) : [{ t, r: 'C,C,PC,R,SR', img, dup, pro }]. */

@@ -398,12 +398,13 @@
       if (!state.auto) return;
       state.busy = true;
       let cards;
+      WMX.stats.autoOpening = true; // ce paquet est ouvert par l'ouverture auto : ses statistiques attendent son arrêt (cartes pas encore montrées)
       try { cards = await openOne(); } catch (err) {
         // Panne imprévue pendant l'ouverture : elle est notée au journal, le menu reste utilisable et la boucle repart à la prochaine échéance.
         WMX.journal?.add('Paquets', `ouverture interrompue par une erreur : ${String(err?.message || err).slice(0, 200)}`, 'error');
         setStatus('Ouverture interrompue par une erreur (voir le journal) : nouvel essai à la prochaine échéance');
         return;
-      } finally { state.busy = false; }
+      } finally { state.busy = false; WMX.stats.autoOpening = false; }
       if (!cards) {
         if (dailyLimit) { dailyLimit = false; stopAuto(); setStatus('Ouverture auto arrêtée : le jeu indique une limite d’ouvertures pour aujourd’hui (réponse du jeu dans le journal)'); } // remis à zéro : une prochaine ouverture repart normalement
         return;

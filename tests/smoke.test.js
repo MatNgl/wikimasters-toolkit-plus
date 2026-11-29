@@ -1609,14 +1609,20 @@ test('statistiques : retenues pendant l\'ouverture auto (pas de spoil de la rép
   const env = createEnv({ fetchImpl: async () => json({}) });
   const { WMX } = env;
   WMX.stats.hold();
+  WMX.stats.autoOpening = true; // paquets ouverts PAR l'ouverture auto
   await WMX.stats.record([{ rarity: 'UR' }, { rarity: 'C' }]);
   await WMX.stats.record([{ rarity: 'C' }]);
+  WMX.stats.autoOpening = false;
   let s = await WMX.stats.get();
   assert.equal(s.cards, 0, 'rien n\'est compté pendant l\'ouverture');
   assert.equal(s.rarity.UR, 0, 'l\'UR tirée ne se voit pas dans la répartition');
+  assert.equal(await WMX.stats.heldCount(), 2, 'deux paquets en attente');
+  // Un paquet ouvert à la main pendant que l'ouverture auto tourne : compté tout de suite (avant : retenu lui aussi, rien n'était compté).
+  await WMX.stats.record([{ rarity: 'SR' }]);
+  assert.equal((await WMX.stats.get()).rarity.SR, 1, 'paquet ouvert à la main : compté aussitôt');
   await WMX.stats.release();
   s = await WMX.stats.get();
-  assert.equal(s.packs, 2); assert.equal(s.cards, 3); assert.equal(s.rarity.UR, 1); assert.equal(s.rarity.C, 2);
+  assert.equal(s.packs, 3); assert.equal(s.cards, 4); assert.equal(s.rarity.UR, 1); assert.equal(s.rarity.C, 2);
   await WMX.stats.record([{ rarity: 'R' }]);
   assert.equal((await WMX.stats.get()).rarity.R, 1, 'ensuite, l\'enregistrement redevient immédiat');
   env.close();
