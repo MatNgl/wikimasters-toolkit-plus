@@ -120,7 +120,7 @@
   }
 
   WMX.loadCardInfo = (c) => loadInfo(c); // image + description Wikipédia (cache partagé avec la collection)
-  WMX.revealSession = function revealSession({ stoppable = false } = {}) {
+  WMX.revealSession = function revealSession({ stoppable = false, onClose = null } = {}) {
     let skip = false;
     let stopped = false; // « Passer » pendant l'ouverture (stoppable) : plus aucun paquet ouvert, les cartes déjà tirées sont montrées d'un coup
     const all = [];
@@ -132,7 +132,11 @@
     let remNote = '';
     const grid = el('div', { class: 'wmx-grid' });
     // Cartes tirées mais pas encore vues : conservées si la page du jeu se recharge en cours de route.
-    const cont = el('button', { class: 'wmx-btn', disabled: '', onclick: () => { WMX.store.set('pendingCards', []); unsub(); overlay.remove(); } }, 'Continuer');
+    const cont = el('button', { class: 'wmx-btn', disabled: '', onclick: () => {
+      const saved = WMX.store.set('pendingCards', []);
+      unsub(); overlay.remove();
+      if (onClose) Promise.resolve(saved).catch(() => {}).then(onClose); // après l'écriture : un rechargement ne ramènerait pas les cartes
+    } }, 'Continuer');
     const skipBtn = el('button', { class: 'wmx-btn wmx-btn--ghost', onclick: () => {
       skip = true;
       if (!stoppable || finishing || stopped) return;
@@ -262,9 +266,9 @@
     tiles.forEach((t) => { t.classList.remove('glint'); t.classList.add('flip'); });
   }
 
-  WMX.reveal = async (cards) => {
+  WMX.reveal = async (cards, opts = {}) => {
     if (!cards.length) return;
-    const s = WMX.revealSession();
+    const s = WMX.revealSession(opts);
     s.addPack(cards);
     await s.finish();
   };

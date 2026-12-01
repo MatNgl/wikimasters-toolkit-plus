@@ -7,6 +7,11 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
+    { v: '1.1.51', title: '« Tout ouvrir » et statistiques : corrections', items: [
+      ['fix', '« Tout ouvrir » : le compteur rouge de la bulle compte les paquets ouverts, comme l’ouverture auto, et non plus les cartes.'],
+      ['fix', '« Tout ouvrir » : quand vous fermez les cartes, la page Paquets se recharge et affiche le stock à jour, même pendant une file de mises en vente ou d’étiquettes (elle reprend ensuite).'],
+      ['fix', 'Statistiques : la fenêtre s’ouvre tout de suite, et un second clic n’en ouvre plus une deuxième impossible à fermer.'],
+    ] },
     { v: '1.1.49', title: 'Statistiques : courbe et jauge d’accord', items: [
       ['fix', 'La courbe finit sur le même chiffre que la jauge, même quand une partie des paquets de la période n’a pas de détail ; sa bulle ne dépasse plus de la fenêtre.'],
     ] },

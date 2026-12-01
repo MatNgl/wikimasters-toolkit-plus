@@ -18,22 +18,27 @@
   let period = 'all';
   try { period = localStorage.getItem('wmxPackStatsPeriod') || 'all'; } catch (_) { /* stockage indisponible */ }
 
-  /** Part de chaque rareté dans le catalogue du jeu : relue au plus une fois par jour (une requête), sinon valeurs connues. */
+  /**
+   * Part de chaque rareté dans le catalogue du jeu : chiffres mémorisés, sinon valeurs connues. Rendus tout de suite (la fenêtre ne doit pas attendre
+   * le jeu, parfois lent pendant une ouverture de paquets) ; relus en arrière-plan au plus une fois par jour, pour la prochaine ouverture.
+   */
+  let refreshing = false;
   async function catalog() {
     const saved = await WMX.store.get('catalogCounts', null);
-    if (saved?.counts && Date.now() - (saved.t || 0) < 24 * 3600000) return saved;
+    if (!(saved?.counts && Date.now() - (saved.t || 0) < 24 * 3600000) && !refreshing) { refreshing = true; refreshCatalog().finally(() => { refreshing = false; }); }
+    return saved?.counts ? saved : { counts: L.PACK_ODDS_COUNTS, total: Object.values(L.PACK_ODDS_COUNTS).reduce((a, b) => a + b, 0) };
+  }
+  async function refreshCatalog() {
     try {
       const r = await fetch('/api/cards?page=0&sort=rarity');
       if (r.ok) {
         const j = await r.json();
         if (j?.rarityCounts && Number(j.total) > 0) {
           const c = { t: Date.now(), counts: j.rarityCounts, total: Number(j.total) };
-          WMX.store.set('catalogCounts', c);
-          return c;
+          await WMX.store.set('catalogCounts', c);
         }
       }
     } catch (_) { /* jeu injoignable : valeurs connues */ }
-    return saved?.counts ? saved : { counts: L.PACK_ODDS_COUNTS, total: Object.values(L.PACK_ODDS_COUNTS).reduce((a, b) => a + b, 0) };
   }
 
   /** Cartes de la période choisie : raretés comptées, paquets, et paquets détaillés (pour la courbe). Le paquet PRO du jour n'entre pas dans la chance. */
@@ -198,8 +203,14 @@
       el('div', { class: 'wmx-ps-legend' }, el('span', { class: 'got' }, 'Obtenues'), el('span', { class: 'exp' }, 'Attendues par le hasard')));
   }
 
+  // Un second clic pendant le chargement n'ouvre pas une deuxième fenêtre (elle ne se refermait plus).
+  let opening = false;
   async function open() {
-    if (back) return;
+    if (back || opening) return;
+    opening = true;
+    try { await show(); } finally { opening = false; }
+  }
+  async function show() {
     const [history, log, cat, held] = await Promise.all([WMX.stats.history(), WMX.stats.packs(), catalog(), WMX.stats.heldCount()]);
     const odds = L.packOdds(cat.counts);
     const days = L.packDays(history, today());

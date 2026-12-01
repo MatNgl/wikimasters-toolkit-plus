@@ -56,13 +56,16 @@ test('ouverture en parallèle (par défaut) : depuis une autre page, sans la qui
   button(/^Tout ouvrir$/).click();
   let sawDial = false;
   let sawStop = false;
+  let maxBadge = 0;
   for (let i = 0; i < 120 && !w.document.querySelector('.wmx-overlay .wmx-tile.flip'); i++) {
     const txt = w.document.querySelector('.wmx-fab-txt')?.textContent || '';
+    maxBadge = Math.max(maxBadge, Number(w.document.querySelector('.wmx-fab-count')?.textContent) || 0);
     if (/\d\/2\s*ouverts/.test(txt)) sawDial = true;
     if (button(/Arrêter l’ouverture/)) sawStop = true;
     await sleep(50);
   }
   assert.ok(sawDial, 'le cadran suit les paquets ouverts');
+  assert.ok(maxBadge >= 1 && maxBadge <= 2, `pastille : paquets ouverts (2 au plus), pas les 10 cartes : ${maxBadge}`);
   assert.ok(sawStop, '« Arrêter l’ouverture » pendant l’ouverture');
   assert.equal(st.stock, 0, 'les 2 paquets ouverts dans la page invisible');
   assert.deepEqual(navigated, [], 'la page en cours n’est pas quittée');
@@ -96,6 +99,25 @@ test('ouverture en parallèle : « Arrêter l’ouverture » garde les paquets r
   await sleep(600);
   assert.equal(6 - st.stock, opened, 'plus rien d’ouvert ensuite');
   env.close();
+});
+
+test('« Tout ouvrir » en parallèle sur la page Paquets : à la fermeture des cartes (Continuer), la page est rechargée (stock à jour) ; ailleurs, elle ne l’est pas', async () => {
+  for (const [path, expected] of [['/pulls', 1], ['/marketplace', 0]]) {
+    const { env, w, WMX, st, button } = await setup(2, { slow: 100 });
+    w.history.pushState({}, '', path);
+    let reloads = 0;
+    WMX.reloadPage = () => { reloads += 1; };
+    button(/^Tout ouvrir$/).click();
+    for (let i = 0; i < 120 && !button(/^Continuer$/)?.isConnected; i++) await sleep(50);
+    for (let i = 0; i < 60 && button(/^Continuer$/)?.disabled; i++) await sleep(50);
+    assert.equal(st.stock, 0, 'les paquets ouverts dans la page invisible');
+    assert.equal(reloads, 0, 'pas de rechargement tant que les cartes sont affichées');
+    button(/^Continuer$/).click();
+    await sleep(900);
+    assert.equal(reloads, expected, `${path} : rechargement à la fermeture des cartes`);
+    assert.deepEqual(env.mem.pendingCards, [], 'cartes en attente effacées avant le rechargement');
+    env.close();
+  }
 });
 
 test('ouverture auto en parallèle : depuis une autre page, à l’échéance, ouverture dans la page Paquets invisible ; stock relevé pour le cadran, sans revenir sur la page Paquets', async () => {

@@ -11,7 +11,7 @@
   // Le jeu refuse la mise en vente (403/429, « trop de requêtes automatisées ») : pauses successives de 5 min, 7 min 30 puis 10 min (palier maximum)
   // à chaque refus d'affilée, sans bloquer l'utilisateur plus qu'il ne faut ; retour au premier palier dès qu'une mise en vente passe.
   const BLOCK_STEPS = [5 * 60000, 7.5 * 60000, 10 * 60000];
-  const S = { fav: new Map(), selling: new Map(), notOwned: new Set(), max: 10, queue: [], current: null, running: false, batch: { done: 0, total: 0, ok: 0, failed: [] } };
+  const S = { fav: new Map(), selling: new Map(), notOwned: new Set(), max: 10, queue: [], current: null, running: false, hold: false, step: false, batch: { done: 0, total: 0, ok: 0, failed: [] } };
   const listeners = new Set();
   const resultListeners = new Set(); // (op, résultat) après chaque opération de la file : l'assistant de vente en tire ses écarts
   const notify = () => listeners.forEach((cb) => { try { cb(); } catch (_) { /* écouteur obsolète */ } });
@@ -404,11 +404,14 @@
     let unconfirmed = 0; // mises en vente de suite que le jeu n'a pas enregistrées
     try {
       while (S.queue.length) {
+        if (S.hold) { await new Promise((r) => setTimeout(r, 150)); continue; } // en pause entre deux opérations (voir settle)
         const op = S.queue[0];
+        S.step = true; // une opération est en train d'être prise puis traitée
         if (!(await claim(op))) { // déjà prise par un autre onglet
           console.warn('[WMX] file : opération déjà prise ailleurs', op.type, op.item?.title);
           S.queue = S.queue.filter((o) => o !== op);
           S.batch.total = Math.max(S.batch.done, S.batch.total - 1);
+          S.step = false;
           updateChip(); notify();
           continue;
         }
@@ -441,6 +444,7 @@
           }
         }
         persist(); updateChip(); notify();
+        S.step = false;
       }
       const b = S.batch;
       if (b.total > 1 || b.failed.length) {
@@ -456,6 +460,7 @@
     } finally {
       S.running = false;
       S.current = null;
+      S.step = false;
       S.batch = { done: 0, total: 0, ok: 0, failed: [] };
       updateChip(); notify();
     }
@@ -485,6 +490,20 @@
     onChange(cb) { listeners.add(cb); return () => listeners.delete(cb); },
     onResult(cb) { resultListeners.add(cb); return () => resultListeners.delete(cb); },
     isRunning: () => S.running || S.queue.length > 0,
+    /**
+     * Met la file en pause entre deux opérations et rend vrai quand plus aucune n'est en cours (au plus `ms` ms ; faux sinon, la file reprend). Sert
+     * avant un rechargement de la page : les opérations en attente sont mémorisées et reprennent d'elles-mêmes ; seule celle en cours serait perdue.
+     * Après un rechargement réussi la pause disparaît avec la page ; sinon `release()` relance la file.
+     */
+    async settle(ms = 25000) {
+      S.hold = true;
+      const end = Date.now() + ms;
+      while (S.step && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+      if (S.step) { S.hold = false; return false; }
+      await pending; // file mémorisée à jour
+      return true;
+    },
+    release() { S.hold = false; },
     stateOf,
     favState,
     isStarred,

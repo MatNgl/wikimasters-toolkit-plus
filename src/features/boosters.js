@@ -112,8 +112,8 @@
   const setStatus = (t) => { if (ui.status) ui.status.textContent = t; };
   /** Compteur rouge sur la bulle « W » : nombre de paquets ouverts pendant l'auto. */
   const setBadge = () => {
-    // Ouverture auto : paquets ouverts ; ouverture en parallèle : cartes tirées (révélées à la fin).
-    for (const c of [ui.fabCount, ui.fabCount2]) { c.hidden = !state.auto && !state.par; c.textContent = String(state.par ? state.par.cards.length : state.opened); }
+    // Paquets ouverts, pendant l'ouverture auto comme pendant « Tout ouvrir » en parallèle (leurs cartes sont révélées à la fin).
+    for (const c of [ui.fabCount, ui.fabCount2]) { c.hidden = !state.auto && !state.par; c.textContent = String(state.par ? state.par.done : state.opened); }
   };
   let refreshDial = () => {}; // redessine le cadran (défini à sa construction)
   let recordSeen = () => {};  // note un relevé du stock (page Paquets invisible) : base de l'estimation du cadran sur les autres pages
@@ -313,6 +313,20 @@
    * « Tout ouvrir » devient « Arrêter l'ouverture ». Les cartes s'alignent ensuite dans l'écran de révélation habituel, à la fin. Elles sont
    * gardées (pendingCards) si la page est rechargée en cours de route : la reprise les montre.
    */
+  /**
+   * « Tout ouvrir » en parallèle ouvre les paquets dans une page invisible : la page Paquets affichée garde l'ancien stock (« 20 / 20 »). Quand les
+   * cartes sont refermées, elle est rechargée. La file de mises en vente et d'étiquettes (souvent en route juste après un tirage) se met en pause
+   * entre deux cartes : celles en attente sont mémorisées et reprennent après le rechargement, seule la carte en cours est attendue (quelques secondes).
+   * Pas de rechargement pendant une défausse, l'ouverture auto ou une autre ouverture ; si la file ne se calme pas, la page est laissée telle quelle.
+   */
+  async function refreshPulls() {
+    const ok = () => /^\/pulls/.test(location.pathname) && !state.auto && !state.busy && !WMX.discard?.isRunning?.();
+    if (!ok()) return;
+    const settled = WMX.quick?.settle ? await WMX.quick.settle(25000) : true;
+    if (!settled || !ok()) { WMX.quick?.release?.(); return; }
+    await sleep(300); // laisse finir les écritures en cours
+    if (ok()) (WMX.reloadPage || (() => location.reload()))(); else WMX.quick?.release?.();
+  }
   function parallelRun(total) {
     state.par = { done: 0, total, cards: [], stop: false };
     setBadge(); setAllBtn(); refreshDial();
@@ -332,7 +346,7 @@
         const cards = state.par?.cards || [];
         state.par = null;
         setBadge(); setAllBtn(); refreshDial();
-        if (cards.length) await WMX.reveal(cards);
+        if (cards.length) await WMX.reveal(cards, { onClose: refreshPulls });
       },
     };
   }
@@ -365,7 +379,10 @@
         session.setRemaining(total - done - 1, total);
         if (done < total - 1) await cooldown(session);
       }
-    } finally { state.busy = false; setStatus(''); CTX?.close(); CTX = null; }
+    } finally {
+      if (parallel && CTX) { try { const a = packInfo(); recordSeen(a.packs, a.max, nextPackIn()); } catch (_) { /* relevé facultatif */ } } // cadran des autres pages à jour
+      state.busy = false; setStatus(''); CTX?.close(); CTX = null;
+    }
     if (parallel && session.stopped) setStatus('Ouverture arrêtée : les paquets restants sont gardés');
     // « Passer » pendant l'ouverture : les paquets restants ne sont pas ouverts, ils restent dans le stock du jeu.
     if (session.stopped && opened < total) {

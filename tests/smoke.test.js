@@ -239,10 +239,12 @@ test('veille (« Surveiller ») : rien n\'est misé avant le dernier moment, pui
 test('tableau de bord : courbe avec axes et valeurs, tableau jour par jour, prix chargés comptés avec les cartes sans vente', async () => {
   const env = createEnv({ fetchImpl: async () => json({}) });
   const { w, WMX } = env;
+  // Trois jours d'historique juste avant aujourd'hui (le graphique couvre les 30 derniers jours : des dates fixes finissaient par en sortir).
+  const ago = (n) => new Date(Date.now() - n * 86400000);
   env.mem.valueHistory = {
-    '2026-11-01': { value: 10000, priced: 80, loaded: 90, total: 100 },
-    '2026-11-02': { value: 12500, priced: 90, loaded: 100, total: 100 },
-    '2026-11-03': { value: 11800, priced: 95, loaded: 100, total: 100 },
+    [ago(3).toLocaleDateString('sv-SE')]: { value: 10000, priced: 80, loaded: 90, total: 100 },
+    [ago(2).toLocaleDateString('sv-SE')]: { value: 12500, priced: 90, loaded: 100, total: 100 },
+    [ago(1).toLocaleDateString('sv-SE')]: { value: 11800, priced: 95, loaded: 100, total: 100 },
   };
   WMX.features.find((f) => f.name === 'dashboard').init();
   await WMX.dashboard.show('collection');
@@ -256,7 +258,7 @@ test('tableau de bord : courbe avec axes et valeurs, tableau jour par jour, prix
   assert.equal(svg.querySelectorAll('.dot').length, 3, 'un point par jour (valeur et date au survol)');
   const rows = [...w.document.querySelectorAll('.wmx-vtable tbody tr')];
   assert.equal(rows.length, 3, 'un tableau avec une ligne par jour');
-  assert.match(rows[0].textContent, /03\/11\/2026/, 'du plus récent au plus ancien');
+  assert.ok(rows[0].textContent.includes(ago(1).toLocaleDateString('fr-FR')), 'du plus récent au plus ancien');
   assert.match(rows[0].textContent, /−\s?700\s?W/, 'écart au jour précédent');
   assert.match(w.document.querySelector('.wmx-vstats').textContent, /Variation/);
   const metrics = w.document.querySelector('.wmx-metrics').textContent;
@@ -2646,6 +2648,36 @@ test('statistiques : un jour partiellement détaillé, la courbe part des paquet
   assert.ok(Math.abs(end - shown) <= 1, `courbe ${end}, jauge ${shown}`);
   assert.match(dlg.querySelector('.wmx-ps-axis').textContent, /25 premiers paquets30e paquet/);
   assert.match(dlg.querySelector('.wmx-ps-curve-note').textContent, /vos 25 premiers paquets/);
+  env.close();
+});
+
+test('statistiques : deux clics de suite n’ouvrent qu’une fenêtre, qui se referme ; elle ne dépend pas de la réponse du jeu', async () => {
+  const env = createEnv({ fetchImpl: () => new Promise(() => {}) }); // jeu qui ne répond jamais
+  const { w, WMX } = env;
+  w.history.pushState({}, '', '/pulls');
+  w.document.body.innerHTML = '<main><button>Comment ça marche ?</button></main>';
+  for (const f of WMX.features) if (f.name === 'pack-stats') f.init();
+  const btn = w.document.querySelector('.wmx-ps-open');
+  btn.click(); btn.click();
+  for (let i = 0; i < 40 && !w.document.querySelector('.wmx-ps'); i++) await sleep(50);
+  await sleep(200);
+  assert.equal(w.document.querySelectorAll('.wmx-ps').length, 1, 'une seule fenêtre');
+  w.document.querySelector('.wmx-ps .wmx-dlg-x').click();
+  assert.equal(w.document.querySelectorAll('.wmx-ps').length, 0, 'elle se referme');
+  env.close();
+});
+
+test('file des opérations : « settle » met la file en pause entre deux opérations (une opération ajoutée n’est pas prise) jusqu’à « release »', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { WMX } = env;
+  assert.equal(await WMX.quick.settle(500), true, 'file au repos : rendue aussitôt');
+  WMX.quick.bulk('favorite', [{ card_id: 'q1', title: 'Carte', rarity: 'C' }], { want: 'on' });
+  await sleep(700);
+  assert.equal(env.mem.quickQueue.length, 1, 'en pause : l’opération reste dans la file mémorisée (non prise)');
+  assert.equal(WMX.quick.isRunning(), true);
+  WMX.quick.release();
+  for (let i = 0; i < 100 && env.mem.quickQueue.length; i++) await sleep(50);
+  assert.equal(env.mem.quickQueue.length, 0, 'pause levée : l’opération est prise');
   env.close();
 });
 
