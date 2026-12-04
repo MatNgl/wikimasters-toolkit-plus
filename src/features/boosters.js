@@ -846,12 +846,12 @@
 
     // La barre latérale du jeu s'élargit selon l'écran : le menu se cale à sa droite au lieu d'une position fixe.
     const place = () => {
-      const edges = [...document.querySelectorAll('nav')].map((n) => n.getBoundingClientRect().right).filter((x) => x > 100 && x < 700);
-      const x = edges.length ? Math.max(...edges) : 256;
-      const left = `${Math.max(8, Math.min(Math.round(x + 16), innerWidth - (panel.offsetWidth || 330) - 8))}px`; // reste toujours dans l'écran
+      const lay = WMX.dom.bubbleLayout(); // grand écran : à droite de la barre latérale ; écran serré : sur le bord gauche, au-dessus de la barre du bas
+      const left = `${Math.max(8, Math.min(Math.round(lay.left), innerWidth - (panel.offsetWidth || 330) - 8))}px`; // reste toujours dans l'écran
       dial.style.left = left; // au-dessus du cadran des enchères (même colonne)
+      for (const e of [dial, panel]) e.style.setProperty('--wmx-lift', `${lay.lift}px`);
       if (panelPos) applyPanelPos(); else panel.style.left = left;
-      cover.style.left = `${Math.round(x)}px`;
+      cover.style.left = `${Math.round(lay.edge)}px`;
     };
     place();
     applyPanelPos();

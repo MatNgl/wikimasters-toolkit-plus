@@ -84,7 +84,7 @@
 @media (max-width: 1450px) { .wmx-panel { width: 250px; } }
 @media (min-width: 1800px) { .wmx-panel { width: 340px; } }
 @media (min-width: 2300px) { .wmx-panel { width: 380px; } }
-html:not([data-wmx-route^="/pulls"]) .wmx-panel { top: auto; bottom: 200px; margin: 0; }
+html:not([data-wmx-route^="/pulls"]) .wmx-panel { top: auto; bottom: calc(200px + var(--wmx-lift, 0px)); margin: 0; }
 
 /* Statistiques (barres par rareté) */
 .wmx-sbox { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border-radius: 12px; background: #0a0f0d; border: 1px solid #1e2b26; }
@@ -398,7 +398,7 @@ html.wmx-opening .wmx-cover { display: block; }
 .wmx-nt-bolt.busy { background: #facc15; color: #1a1300; border-color: transparent; animation: wmx-pulse 1.2s infinite; }
 
 /* ===== Bulle des enchères : bouton rond à anneau, en-tête fixe, formulaire de mise automatique (0.12.0) ===== */
-.wmx-bubble { right: auto; left: 272px; bottom: 24px; align-items: flex-start; }
+.wmx-bubble { right: auto; left: 272px; bottom: calc(24px + var(--wmx-lift, 0px)); align-items: flex-start; } /* --wmx-lift : écran serré, remonte les bulles au-dessus de la barre du bas du jeu */
 .wmx-dial { position: relative; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 50%; background: radial-gradient(circle at 30% 25%, #14221c, #0a110e); box-shadow: 0 10px 28px #000b, inset 0 1px 0 #ffffff14; cursor: pointer; color: #e6efe9; font-family: Outfit, system-ui, sans-serif; transition: transform .18s ease, box-shadow .18s ease; }
 .wmx-dial:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 14px 34px #000c, 0 0 0 1px #2dd4a066; }
 .wmx-dial.on { transform: scale(.97); }
@@ -484,7 +484,7 @@ html.wmx-opening .wmx-cover { display: block; }
 .wmx-panel:not(.open) > * { opacity: 0; }
 .wmx-panel.open > * { opacity: 1; transition: opacity .26s ease .16s; }
 .wmx-panel[hidden] { display: none; }
-.wmx-pdial { position: fixed; top: auto; bottom: 112px; margin: 0; left: 272px; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 50%; z-index: 40; cursor: pointer; color: #e6efe9;
+.wmx-pdial { position: fixed; top: auto; bottom: calc(112px + var(--wmx-lift, 0px)); margin: 0; left: 272px; width: 76px; height: 76px; padding: 0; border: 0; border-radius: 50%; z-index: 40; cursor: pointer; color: #e6efe9;
   background: radial-gradient(circle at 30% 25%, #14221c, #0a110e); box-shadow: 0 10px 28px #000b, inset 0 1px 0 #ffffff14; font-family: Outfit, system-ui, sans-serif;
   transition: transform .25s cubic-bezier(.22,1,.36,1), opacity .2s ease, box-shadow .18s ease; }
 .wmx-pdial:hover { box-shadow: 0 14px 34px #000c, 0 0 0 1px #2dd4a066; transform: translateY(-2px) scale(1.03); }
@@ -1326,7 +1326,7 @@ button.wmx-tc-cancel:hover { background: rgb(239 68 68 / .18) !important; color:
    menu ouvert calé au-dessus du cadran (sauf déplacé), le cadran reste cliquable pour le refermer. */
 .wmx-pdial { z-index: 9390; }
 .wmx-panel { z-index: 9385; }
-.wmx-panel:not(.moved) { top: auto; bottom: 200px; margin-block: 0; max-height: calc(100vh - 220px); }
+.wmx-panel:not(.moved) { top: auto; bottom: calc(200px + var(--wmx-lift, 0px)); margin-block: 0; max-height: calc(100vh - 220px - var(--wmx-lift, 0px)); }
 .wmx-pdial.on { box-shadow: 0 10px 28px #000b, 0 0 0 2px var(--acc,#2dd4a0); transform: scale(.96); }
 .wmx-pdial.on:hover { transform: scale(.98); }
 /* Solde du jeu dans l'en-tête du tableau de bord (à gauche des Paramètres) */

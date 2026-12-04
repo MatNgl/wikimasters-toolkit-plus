@@ -7,6 +7,9 @@
   // Nouveautés, de la plus récente à la plus ancienne. Écrites pour les joueurs : ce qu'ils voient et ce que ça change pour eux.
   // kind : 'new' (nouveau), 'better' (amélioré), 'fix' (corrigé). highlights : les grandes nouveautés, mises en avant en tête de la fenêtre.
   const CHANGES = [
+    { v: '1.1.53', title: 'Bulles adaptées aux écrans serrés', items: [
+      ['fix', 'Sur un écran étroit, le jeu remplace sa barre latérale par une barre en bas : les bulles (enchères, paquets) et le menu des paquets tombaient alors au milieu de la page, sur le bouton « Ouvrir ». Elles se mettent maintenant sur le bord gauche, au-dessus de la barre du bas, et reviennent à droite de la barre latérale quand l’écran s’élargit.'],
+    ] },
     { v: '1.1.52', title: 'Ouverture auto patiente, assistant de vente en rotation', items: [
       ['new', 'Ouverture auto : quand le jeu dit « limite quotidienne atteinte », elle ne s’arrête plus (vos paquets s’accumulaient alors jusqu’au stock plein et étaient perdus). Elle se met en pause, garde les cartes déjà tirées et réessaie à l’heure indiquée par le jeu, sinon toutes les 30 minutes (réglable, ou désactivable dans les Paramètres).'],
       ['new', 'Assistant de vente : « Rotation des cartes » (Paramètres). Avec des milliers de cartes étiquetées, une carte déjà mise en vente ne repasse qu’après toutes les autres, sans limite par jour : plus de cartes qui n’ont jamais leur tour. L’avancement du tour (« Tour 2 : 1 230 / 4 000 cartes passées ») est dans « État de l’assistant ».'],

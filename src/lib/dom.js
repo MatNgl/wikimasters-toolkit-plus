@@ -118,6 +118,20 @@ WMX.dom = {
     const edges = [...document.querySelectorAll('nav')].map((n) => n.getBoundingClientRect().right).filter((x) => x > 100 && x < 700);
     return edges.length ? Math.max(...edges) : 256;
   },
+  /**
+   * Où poser les bulles (enchères, paquets) et le menu des paquets. Grand écran : à droite de la barre latérale du jeu. Écran serré : le jeu remplace sa barre
+   * latérale par une barre en bas ; les bulles (qui tombaient alors au milieu de la page, sur le contenu) se mettent sur le bord GAUCHE, au-dessus de cette barre.
+   * Rend { compact, edge (bord droit de la barre latérale, 0 si elle n'existe pas), left (position gauche des bulles), lift (px de plus depuis le bas) }.
+   */
+  bubbleLayout() {
+    const navs = [...document.querySelectorAll('nav')].map((n) => n.getBoundingClientRect()).filter((r) => r.width > 100 && r.height > 0);
+    const side = navs.filter((r) => r.right < 700 && r.height > innerHeight * 0.4); // barre latérale : étroite et haute
+    if (side.length) { const edge = Math.max(...side.map((r) => r.right)); return { compact: false, edge, left: edge + 16, lift: 0 }; }
+    const bar = navs.filter((r) => r.top > innerHeight * 0.5 && r.bottom > innerHeight - 8); // barre du bas : collée en bas de l'écran
+    if (bar.length) return { compact: true, edge: 0, left: 12, lift: Math.max(0, Math.round(innerHeight - Math.min(...bar.map((r) => r.top)) - 12)) };
+    const old = WMX.dom.sidebarRight(); // aucune barre reconnue (page pas encore affichée…) : comportement d'avant
+    return { compact: false, edge: old, left: old + 16, lift: 0 };
+  },
   async waitFor(fn, timeout = 5000, step = 100) {
     const end = Date.now() + timeout;
     while (Date.now() < end) { const v = fn(); if (v) return v; await WMX.dom.sleep(step); }

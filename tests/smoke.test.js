@@ -2909,4 +2909,44 @@ test('réglages : « Rotation des cartes » masque la limite par 24 h (elle n’
   env.close();
 });
 
+test('écran serré : le jeu passe sa navigation en barre du bas, les bulles (enchères, paquets) et le menu se mettent sur le bord gauche, au-dessus de cette barre ; grand écran : à droite de la barre latérale', async () => {
+  const env = createEnv({ fetchImpl: async () => json({ selling: [], bidding: [], won: [{ winner_id: ME }], history: [] }) });
+  const { w, WMX } = env;
+  w.WMX.RARITY_RGB = w.WMX.RARITY_RGB || { C: '1 1 1', PC: '1 1 1', R: '1 1 1', SR: '1 1 1', UR: '1 1 1', L: '1 1 1' };
+  const rect = (r) => ({ left: 0, ...r, x: 0, y: r.top, toJSON() {} });
+  const nav = w.document.createElement('nav');
+  w.document.body.append(nav);
+  const setNav = (r) => { nav.getBoundingClientRect = () => rect(r); };
+  Object.defineProperty(w, 'innerHeight', { configurable: true, value: 800 });
+  Object.defineProperty(w, 'innerWidth', { configurable: true, value: 888 });
+  // barre du bas (écran serré) : 888 de large, 113 de haut, collée en bas
+  setNav({ top: 687, bottom: 800, right: 888, width: 888, height: 113 });
+  assert.deepEqual({ ...WMX.dom.bubbleLayout() }, { compact: true, edge: 0, left: 12, lift: 101 }, 'barre du bas reconnue : bord gauche, remonté de sa hauteur (− 12)');
+  // barre latérale (grand écran)
+  setNav({ top: 0, bottom: 800, right: 256, width: 256, height: 800 });
+  assert.deepEqual({ ...WMX.dom.bubbleLayout() }, { compact: false, edge: 256, left: 272, lift: 0 }, 'barre latérale : à sa droite');
+  // aucune barre reconnue : comportement d'avant
+  nav.remove();
+  assert.deepEqual({ ...WMX.dom.bubbleLayout() }, { compact: false, edge: 256, left: 272, lift: 0 });
+  w.document.body.append(nav);
+  setNav({ top: 687, bottom: 800, right: 888, width: 888, height: 113 });
+  for (const f of WMX.features) if (['auctions', 'boosters'].includes(f.name)) await f.init?.();
+  await sleep(700);
+  const bubble = w.document.querySelector('.wmx-bubble');
+  const dial = w.document.querySelector('.wmx-pdial');
+  const panel = w.document.querySelector('.wmx-panel');
+  assert.equal(bubble.style.left, '12px', 'bulle des enchères sur le bord gauche');
+  assert.equal(dial.style.left, '12px', 'cadran des paquets aussi');
+  assert.equal(panel.style.left, '12px', 'et le menu des paquets');
+  for (const e of [bubble, dial, panel]) assert.equal(e.style.getPropertyValue('--wmx-lift'), '101px', 'remontés au-dessus de la barre du bas');
+  // l'écran s'élargit : la barre latérale revient, les bulles repartent à sa droite
+  setNav({ top: 0, bottom: 800, right: 256, width: 256, height: 800 });
+  w.dispatchEvent(new w.Event('resize'));
+  await sleep(100);
+  assert.equal(bubble.style.left, '272px');
+  assert.equal(dial.style.left, '272px');
+  assert.equal(bubble.style.getPropertyValue('--wmx-lift'), '0px');
+  env.close();
+});
+
 test.done();

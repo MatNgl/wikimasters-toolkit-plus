@@ -885,8 +885,11 @@
   // --- Bulle flottante -------------------------------------------------------------------------
   const placeBubble = () => {
     if (!S.bubble) return;
-    const x = Math.round(WMX.dom.sidebarRight()) + 16;
+    const lay = WMX.dom.bubbleLayout();
+    const x = Math.round(lay.left);
     S.bubble.style.left = `${x}px`;
+    S.bubble.style.setProperty('--wmx-lift', `${lay.lift}px`); // écran serré : au-dessus de la barre du bas du jeu
+    S.bubble.dataset.compact = String(lay.compact);
     S.bubblePanel.style.maxWidth = S.pos ? 'calc(100vw - 16px)' : `calc(100vw - ${x + 16}px)`;
   };
   function buildBubble() {
