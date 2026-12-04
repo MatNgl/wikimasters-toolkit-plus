@@ -2681,4 +2681,232 @@ test('file des opérations : « settle » met la file en pause entre deux opéra
   env.close();
 });
 
+/** Page Paquets simulée : N paquets en stock ; le 2e paquet reçoit « limite quotidienne » (corps du jeu au choix). */
+function dailyLimitPage(env, { stock = 5, limitBody = { error: 'Limite quotidienne atteinte', rate_limit_daily: true }, limitAt = 2, limitStatus = 429 } = {}) {
+  const { w } = env;
+  Object.defineProperty(w.HTMLElement.prototype, 'innerText', { configurable: true, get() { return this.textContent; } });
+  w.history.pushState({}, '', '/pulls');
+  const page = w.document.createElement('main');
+  page.innerHTML = '<h1>Ouvrir un paquet</h1><button id="open">Ouvrir</button><div id="cnt"></div>';
+  w.document.body.append(page);
+  const st = { stock, calls: 0, limited: false };
+  const paint = () => { w.document.getElementById('cnt').textContent = `${st.stock} / 20 paquets disponibles`; };
+  paint();
+  w.document.getElementById('open').addEventListener('click', () => {
+    st.calls += 1;
+    const n = st.calls;
+    w.dispatchEvent(new w.CustomEvent('wmx:start', { detail: { url: '/api/packs/open' } }));
+    setTimeout(() => {
+      if (n >= limitAt && !st.reopened) { st.limited = true; return w.dispatchEvent(new w.CustomEvent('wmx:api', { detail: { url: '/api/packs/open', method: 'POST', status: limitStatus, data: limitBody } })); }
+      st.stock -= 1; paint();
+      w.dispatchEvent(new w.CustomEvent('wmx:api', { detail: { url: '/api/packs/open', method: 'POST', status: 200, data: { cards: Array.from({ length: 5 }, (_, i) => ({ id: `d${n}-${i}`, wikipedia_title: `D ${n}-${i}`, rarity: 'commun' })) } } }));
+    }, 30);
+  });
+  return st;
+}
+
+test('ouverture auto : « limite quotidienne » met en pause au lieu d’arrêter (cartes gardées, nouvel essai plus tard, pause mémorisée) ; la boucle n’insiste pas pendant la pause', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, mem, WMX } = env;
+  const st = dailyLimitPage(env);
+  mem.autoRun = { on: true, t: Date.now() - 1000, buffer: [], opened: 0, nextAt: Date.now() - 1000 }; // échéance déjà passée : la reprise ouvre aussitôt
+  let shown = null;
+  WMX.reveal = (cards) => { shown = cards; };
+  await WMX.features.find((x) => x.name === 'boosters').init();
+  WMX.settings.openParallel = false;
+  WMX.settings.speed = 'instant';
+  WMX.settings.images = false;
+  const status = () => w.document.querySelector('.wmx-status')?.textContent || '';
+  for (let i = 0; i < 100 && !st.limited; i++) await sleep(100);
+  assert.ok(st.limited, 'le jeu a répondu « limite quotidienne »');
+  await sleep(1500);
+  assert.ok(w.document.documentElement.classList.contains('wmx-auto-on'), 'l’ouverture auto reste active');
+  assert.equal(shown, null, 'les cartes ne sont pas montrées : elles sont gardées de côté');
+  assert.match(status(), /Limite quotidienne atteinte · nouvel essai à \d{2}:\d{2}/);
+  const saved = await WMX.store.get('autoRun', null);
+  assert.equal(saved.on, true);
+  assert.equal(saved.buffer.length, 5, 'les 5 cartes du premier paquet sont gardées');
+  const wait = saved.limitUntil - Date.now();
+  assert.ok(wait > 29 * 60000 && wait <= 30 * 60000, `nouvel essai dans 30 min par défaut : ${Math.round(wait / 60000)} min`);
+  assert.equal(saved.nextAt, saved.limitUntil, 'l’échéance de la boucle est la fin de la pause');
+  const calls = st.calls;
+  await sleep(2500);
+  assert.equal(st.calls, calls, 'aucune nouvelle demande pendant la pause (même avec du stock)');
+  assert.match(w.document.querySelector('.wmx-note')?.textContent || '', /Limite quotidienne atteinte/, 'une notification prévient');
+  env.close();
+});
+
+test('ouverture auto : l’heure de reprise donnée par le jeu (retry_after) fixe la fin de la pause', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { mem, WMX } = env;
+  const st = dailyLimitPage(env, { limitAt: 1, limitBody: { error: 'Limite quotidienne', rate_limit_daily: true, retry_after: 7200 } });
+  mem.autoRun = { on: true, t: Date.now() - 1000, buffer: [], opened: 0, nextAt: Date.now() - 1000 };
+  await WMX.features.find((x) => x.name === 'boosters').init();
+  WMX.settings.openParallel = false; WMX.settings.speed = 'instant'; WMX.settings.images = false;
+  for (let i = 0; i < 100 && !st.limited; i++) await sleep(100);
+  await sleep(800);
+  const saved = await WMX.store.get('autoRun', null);
+  const wait = saved.limitUntil - Date.now();
+  assert.ok(wait > 119 * 60000 && wait < 122 * 60000, `heure de reprise donnée par le jeu : 2 h (+ marge) : ${Math.round(wait / 60000)} min`);
+  env.close();
+});
+
+test('ouverture auto : la pause finie, l’ouverture reprend toute seule (le jeu rouvre) et la pause est effacée', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { mem, WMX } = env;
+  const st = dailyLimitPage(env, { limitAt: 99, stock: 2 });
+  const until = Date.now() + 2000;
+  mem.autoRun = { on: true, t: Date.now() - 1000, buffer: [{ id: 'x1' }], opened: 1, nextAt: until, limitUntil: until };
+  await WMX.features.find((x) => x.name === 'boosters').init();
+  WMX.settings.openParallel = false; WMX.settings.speed = 'instant'; WMX.settings.images = false;
+  await sleep(1000);
+  assert.equal(st.calls, 0, 'pendant la pause : rien');
+  for (let i = 0; i < 100 && st.stock > 0; i++) await sleep(100);
+  assert.equal(st.stock, 0, 'la pause finie, les 2 paquets sont ouverts');
+  for (let i = 0; i < 100 && (await WMX.store.get('autoRun', null))?.buffer?.length < 11; i++) await sleep(100);
+  const saved = await WMX.store.get('autoRun', null);
+  assert.equal(saved.limitUntil, 0, 'plus de pause mémorisée');
+  assert.equal(saved.buffer.length, 11, 'cartes d’avant la pause + celles des 2 paquets');
+  env.close();
+});
+
+test('ouverture auto : réglage « attendre et réessayer » désactivé : ancien comportement (l’ouverture s’arrête et montre les cartes)', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, mem, WMX } = env;
+  const st = dailyLimitPage(env);
+  mem.wmxSettings = { dailyLimitWait: false };
+  mem.autoRun = { on: true, t: Date.now() - 1000, buffer: [], opened: 0, nextAt: Date.now() - 1000 };
+  let shown = null;
+  WMX.reveal = (cards) => { shown = cards; };
+  await WMX.features.find((x) => x.name === 'boosters').init();
+  WMX.settings.openParallel = false; WMX.settings.speed = 'instant'; WMX.settings.images = false;
+  for (let i = 0; i < 100 && !st.limited; i++) await sleep(100);
+  for (let i = 0; i < 40 && !shown; i++) await sleep(100);
+  assert.ok(!w.document.documentElement.classList.contains('wmx-auto-on'), 'l’ouverture auto s’est arrêtée');
+  assert.equal(shown?.length, 5, 'et les cartes tirées sont montrées');
+  assert.equal(await WMX.store.get('autoRun', null), null);
+  env.close();
+});
+
+test('ouverture auto : reprise après rechargement pendant une pause « limite quotidienne » : pas de nouvelle demande avant l’heure', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, mem, WMX } = env;
+  const st = dailyLimitPage(env, { limitAt: 99 });
+  const until = Date.now() + 20 * 60000;
+  mem.autoRun = { on: true, t: Date.now() - 1000, buffer: [{ id: 'x1' }], opened: 1, nextAt: until, limitUntil: until };
+  await WMX.features.find((x) => x.name === 'boosters').init();
+  WMX.settings.openParallel = false; WMX.settings.speed = 'instant'; WMX.settings.images = false;
+  await sleep(2500);
+  assert.equal(st.calls, 0, 'la pause continue : aucune demande');
+  assert.match(w.document.querySelector('.wmx-status')?.textContent || '', /Limite quotidienne atteinte · nouvel essai à \d{2}:\d{2}/);
+  assert.equal((await WMX.store.get('autoRun', null)).limitUntil, until, 'la fin de pause est conservée');
+  env.close();
+});
+
+test('assistant de vente, plusieurs étiquettes de vente : l’étiquette de chaque carte est relevée AVANT la mise en vente ; le jeu l’ayant retirée, la bonne est remise (et non la première) — mémoire normale comme rattrapage', async () => {
+  const now = Date.now();
+  const end = (ms) => new Date(Date.now() - ms).toISOString();
+  const market = { selling: [], history: [
+    { card_id: 'a1', status: 'settled_unsold', owned: true, end_at: end(20 * 60000), snapshot_rarity: 'R', card: { wikipedia_title: 'Carte A' } },
+    { card_id: 'b2', status: 'settled_unsold', owned: true, end_at: end(20 * 60000), snapshot_rarity: 'R', card: { wikipedia_title: 'Carte B' } },
+  ] };
+  const env = createEnv({ fetchImpl: async () => json({ selling: market.selling, bidding: [], won: [{ winner_id: ME }], history: market.history }) });
+  const { WMX } = env;
+  const card = (id, tag) => ({ card_id: id, title: 'Carte ' + id, rarity: 'R', count: 1, starred: false, tags: [{ name: tag }] });
+  let inv = [card('a1', 'VENTE'), card('b2', 'VENTE-2')]; // deux étiquettes de vente : A porte la 1re, B la 2e
+  WMX.inventory.items = () => inv;
+  WMX.inventory.isLoading = () => false;
+  const calls = [];
+  WMX.quick.bulk = (type, items, extra) => items.forEach((i) => calls.push([type, i.card_id, extra?.tag]));
+  WMX.journal.add = () => {};
+  Object.assign(WMX.settings, { autoSell: true, autoSellTags: 'VENTE, VENTE-2', autoSellMax: 5 });
+  const S = WMX.autoSell.state();
+  S.leader = true;
+  await WMX.autoSell.tick();
+  assert.deepEqual(calls.map((c) => c.slice(0, 2)), [['launch', 'a1'], ['launch', 'b2']], 'les deux cartes sont mises en file');
+  assert.deepEqual(Array.from(S.origin.b2.tags), ['VENTE-2'], 'étiquette d’origine relevée au choix de la carte, avant l’envoi au jeu');
+  assert.deepEqual(Array.from((await WMX.store.get('autoSellOrigin', {})).b2.tags), ['VENTE-2'], 'et gardée dans le stockage');
+  // Le jeu a retiré les étiquettes (mise en vente) et la copie locale le reflète déjà : avant, la mémoire était vide.
+  inv = [{ ...card('a1', 'x'), tags: [] }, { ...card('b2', 'x'), tags: [] }];
+  calls.length = 0;
+  WMX.autoSell.retag.remember('b2', 'Carte b2');
+  assert.deepEqual(Array.from(WMX.autoSell.retag.memory().b2.tags), ['VENTE-2'], 'la mémoire de réétiquetage connaît la 2e étiquette malgré la copie déjà vidée');
+  // Mémoire perdue (autre onglet…) : le rattrapage remet l'étiquette d'origine, pas la première de la liste.
+  for (const id of Object.keys(WMX.autoSell.retag.memory())) delete WMX.autoSell.retag.memory()[id];
+  S.log.a1 = [now - 30 * 60000]; S.log.b2 = [now - 30 * 60000];
+  await WMX.autoSell.retag.pass();
+  const t = Object.fromEntries(Object.values(WMX.autoSell.retag.memory()).map((m) => [m.title, Array.from(m.tags)]));
+  assert.deepEqual(t, { 'Carte A': ['VENTE'], 'Carte B': ['VENTE-2'] }, 'rattrapage : chaque carte retrouve SON étiquette de vente');
+  env.close();
+});
+
+test('assistant de vente, rotation : chaque carte passe une fois par tour (sans limite par jour), puis un nouveau tour commence ; l’état dit où en est le tour ; « Réinitialiser » commence un nouveau tour', async () => {
+  const env = createEnv({ fetchImpl: async () => json({ selling: [], bidding: [], won: [{ winner_id: ME }], history: [] }) });
+  const { WMX } = env;
+  const card = (id, avg) => ({ card_id: id, title: 'Carte ' + id, rarity: 'R', count: 1, starred: false, tags: [{ name: 'VENTE' }], avg });
+  const items = ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'].map((id, i) => card(id, 600 - i * 10));
+  WMX.inventory.items = () => items;
+  WMX.inventory.isLoading = () => false;
+  WMX.prices.get = (id) => ({ avg: items.find((c) => c.card_id === id)?.avg || 0 });
+  let listener = null;
+  WMX.quick.onResult = (cb) => { listener = cb; return () => {}; };
+  await WMX.features.find((x) => x.name === 'auto-sell').init();
+  const launched = [];
+  WMX.quick.bulk = (type, list) => list.forEach((i) => { if (type === 'launch') { launched.push(i.card_id); listener({ type: 'launch', item: i }, { ok: true }); } });
+  WMX.journal.add = () => {};
+  Object.assign(WMX.settings, { autoSell: true, autoSellTags: 'VENTE', autoSellMax: 2, autoSellCap: 100000, autoSellRotate: true });
+  const S = WMX.autoSell.state();
+  S.leader = true;
+  const pass = async () => { launched.length = 0; await WMX.autoSell.tick(); return [...launched]; };
+  assert.deepEqual(await pass(), ['k1', 'k2'], 'tour 1 : les 2 meilleures moyennes d’abord');
+  assert.match(WMX.autoSell.line().text, /en file/);
+  assert.deepEqual(await pass(), ['k3', 'k4'], 'les deux premières ne repassent pas : les suivantes');
+  assert.equal(S.shared.round.done, 2, 'l’état publié date du début de la passe : k1 et k2 étaient passées');
+  assert.equal(S.shared.round.total, 6);
+  assert.equal(S.shared.round.n, 1);
+  assert.deepEqual(await pass(), ['k5', 'k6']);
+  assert.equal(S.shared.round.done, 4, 'puis 4 sur 6');
+  await sleep(150);
+  assert.equal(Object.keys((await WMX.store.get('autoSellRound', null)).done).length, 6, 'tour mémorisé, partagé entre les onglets');
+  S.log.k1 = [Date.now() - 1000, Date.now() - 2000, Date.now() - 3000, Date.now() - 4000, Date.now() - 5000]; // bien au-delà de la limite par 24 h
+  assert.deepEqual(await pass(), ['k1', 'k2'], 'tour 2 : tout le monde repasse, la limite par 24 h ne s’applique pas en rotation');
+  assert.equal(S.round.n, 2);
+  assert.equal(S.shared.round.n, 2);
+  assert.equal(S.shared.round.done, 0, 'tour 2 : compteur remis à zéro');
+  assert.ok(!S.shared.excluded.some((e) => e.reason === 'round'), 'la liste des cartes mises de côté n’est pas noyée par les cartes déjà passées');
+  await WMX.autoSell.resetSkips();
+  await sleep(150);
+  assert.equal(S.round.n, 3, 'réinitialiser : un nouveau tour (le numéro ne recule jamais)');
+  assert.ok(Object.keys(S.round.done).every((id) => ['k1', 'k2'].includes(id)), 'seules les 2 cartes de la passe lancée par la réinitialisation sont passées dans ce nouveau tour');
+  // Rotation désactivée : comportement d'avant (les mêmes cartes d'abord, limite par 24 h).
+  WMX.settings.autoSellRotate = false;
+  S.round = { n: 9, done: { k1: 1, k2: 1 }, since: Date.now() };
+  assert.deepEqual(await pass(), ['k1', 'k2'], 'sans rotation, le tour est ignoré');
+  env.close();
+});
+
+test('réglages : « Rotation des cartes » masque la limite par 24 h (elle n’a plus de sens) et se garde', async () => {
+  const env = createEnv({ fetchImpl: async () => json({}) });
+  const { w, WMX } = env;
+  WMX.openSettings('Assistant de vente');
+  const row = (label) => [...w.document.querySelectorAll('.wmx-setrow')].find((r) => r.querySelector('strong')?.textContent === label);
+  const rot = row('Rotation des cartes');
+  assert.ok(rot, 'le réglage existe');
+  assert.equal(rot.querySelector('.wmx-switch').getAttribute('aria-checked'), 'false', 'désactivée par défaut');
+  assert.equal(row('Limiter les remises en vente').hidden, false);
+  assert.equal(row('Mises en vente par carte (sur 24 h)').hidden, false);
+  rot.querySelector('.wmx-switch').click();
+  assert.equal(row('Limiter les remises en vente').hidden, true, 'rotation : plus de limite par 24 h');
+  assert.equal(row('Mises en vente par carte (sur 24 h)').hidden, true);
+  [...w.document.querySelectorAll('.wmx-modal footer .wmx-btn')].find((b) => b.textContent === 'Appliquer').click();
+  await sleep(300);
+  assert.equal(WMX.settings.autoSellRotate, true);
+  WMX.openSettings('Assistant de vente');
+  assert.equal(row('Mises en vente par carte (sur 24 h)').hidden, true, 'rouvert : toujours masqué');
+  row('Rotation des cartes').querySelector('.wmx-switch').click();
+  assert.equal(row('Limiter les remises en vente').hidden, false, 'rotation coupée : la limite revient');
+  assert.equal(row('Mises en vente par carte (sur 24 h)').hidden, false);
+  env.close();
+});
+
 test.done();

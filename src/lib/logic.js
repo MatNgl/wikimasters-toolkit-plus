@@ -200,7 +200,10 @@
      * Mêmes règles que pickAutoSell, détaillées : `tagged` (cartes portant une étiquette choisie), `eligible` (triées, les plus chères d'abord)
      * et `excluded` : chaque carte étiquetée mise de côté avec sa raison ('gone' | 'favorite' | 'busy' | 'skipped' | 'capped' | 'perDay' | 'later' : rareté
      * suivante, qui attend la fin de `after`) et, pour 'skipped', la date de fin de l'écart. Sert à expliquer pourquoi telle carte n'est pas (re)mise en vente.
-     * Avec une liste de raretés : `byRar` (par rareté : eligible, waiting, onSale, capped, favorite, gone), `current` (rareté servie), `outside`.
+     * Avec une liste de raretés : `byRar` (par rareté : eligible, waiting, onSale, capped, favorite, gone, done), `current` (rareté servie), `outside`.
+     * Rotation (o.round : { card_id: date } des cartes déjà passées dans le tour en cours ; absent : pas de rotation) : une carte déjà passée est écartée ('round')
+     * jusqu'à ce que toutes les autres le soient (fin du tour : plan.round.over, à l'appelant de repartir d'un tour vide) ; elle ne retient jamais une rareté en
+     * mode « une rareté à la fois », et la limite par 24 h n'a pas lieu d'être (l'appelant passe perDay Infinity). plan.round : { done, todo, total, over }.
      */
     autoSellPlan(items, o) {
       const key = (s) => String(s || '').trim().toLowerCase();
@@ -215,8 +218,10 @@
       // disparue ne retient jamais la rareté (sinon l'assistant resterait bloqué indéfiniment).
       const only = [...new Set((o.priorityRar || []).map((r) => String(r).trim().toUpperCase()).filter(Boolean))];
       const strict = o.strict !== false && only.length > 0;
-      const plan = { tagged: 0, eligible: [], excluded: [], outside: 0, order: only, current: null, byRar: {} };
-      const stat = (r) => (plan.byRar[r] = plan.byRar[r] || { eligible: 0, waiting: 0, onSale: 0, capped: 0, favorite: 0, gone: 0 });
+      const rot = !!o.round;
+      const plan = { tagged: 0, eligible: [], excluded: [], outside: 0, order: only, current: null, byRar: {}, round: null };
+      const stat = (r) => (plan.byRar[r] = plan.byRar[r] || { eligible: 0, waiting: 0, onSale: 0, capped: 0, favorite: 0, gone: 0, done: 0 });
+      const rd = { done: 0, todo: 0, total: 0, over: false }; // rotation : cartes passées / restant à passer dans le tour
       only.forEach(stat);
       const counted = new Set();
       if (!keys.size) return plan;
@@ -229,6 +234,7 @@
         let until = null;
         if (o.gone && o.gone(it)) why = 'gone';
         else if (it.starred) why = 'favorite';
+        else if (rot && o.round[it.card_id]) why = 'round'; // déjà passée dans ce tour (même si elle est en vente : son tour est fait)
         else if (o.busy && o.busy.has(it.card_id)) why = 'busy';
         else if ((o.skip && o.skip[it.card_id]) > o.now) { why = 'skipped'; until = o.skip[it.card_id]; }
         else if (o.cap > 0 && avg(it) > o.cap) why = 'capped';
@@ -236,9 +242,10 @@
         const s = stat(it.rarity);
         if (why) {
           plan.excluded.push({ card_id: it.card_id, title: it.title, rarity: it.rarity, reason: why, until, avg: avg(it) });
-          if (why === 'capped') s.capped += 1; else if (why === 'favorite') s.favorite += 1; else if (why === 'gone') s.gone += 1; else s.waiting += 1;
-        } else { plan.eligible.push(it); s.eligible += 1; }
+          if (why === 'capped') s.capped += 1; else if (why === 'favorite') s.favorite += 1; else if (why === 'gone') s.gone += 1; else if (why === 'round') { s.done += 1; rd.done += 1; } else { s.waiting += 1; rd.todo += 1; }
+        } else { plan.eligible.push(it); s.eligible += 1; rd.todo += 1; }
       }
+      if (rot) { rd.total = rd.done + rd.todo; rd.over = rd.done > 0 && rd.todo === 0; plan.round = rd; }
       for (const p of o.pending || []) if (p && plan.byRar[p.rarity] && !counted.has(p.card_id)) { counted.add(p.card_id); plan.byRar[p.rarity].onSale += 1; } // une carte déjà comptée (revenue, étiquetée) ne l'est pas deux fois
       // Ordre de mise en vente : par défaut la meilleure moyenne d'abord. o.order : 'avg' | 'avgLow' (moyenne la plus basse d'abord) | 'rarityHigh' | 'rarityLow'
       // (raretés hautes / basses d'abord, puis meilleure moyenne). Avec une liste de raretés : d'abord l'ordre de la liste, puis o.order dans chaque rareté.
@@ -246,7 +253,7 @@
       const pri = only;
       const prank = (it) => { const i = pri.indexOf(it.rarity); return i < 0 ? pri.length : i; };
       if (strict) {
-        const left = (r) => { const s = plan.byRar[r]; return s.eligible + s.waiting + s.onSale; };
+        const left = (r) => { const s = plan.byRar[r]; return s.eligible + s.waiting + (rot ? 0 : s.onSale); }; // rotation : une carte en vente a déjà eu son tour, elle ne retient pas la rareté
         plan.current = only.find((r) => left(r) > 0) || null;
         const later = plan.eligible.filter((it) => it.rarity !== plan.current);
         plan.eligible = plan.eligible.filter((it) => it.rarity === plan.current);
@@ -486,6 +493,41 @@
     packMax(v, fallback) { const n = Math.floor(Number(v)); return n >= 1 && n <= 200 ? n : (fallback > 0 ? fallback : L.PACK_MAX); },
     /** Recharge d'un paquet (secondes) : 3 min en compte Pro, 10 min en compte classique. */
     packRegen(account) { return account === 'pro' ? 180 : 600; },
+    /**
+     * Délai (en secondes) lu dans une valeur de la réponse du jeu : nombre de secondes, « 5 s », « 2 min », « 1 h », date ISO, ou horodatage (s ou ms).
+     * Rend null si la valeur est illisible ou vide.
+     */
+    waitHint(v, now = Date.now()) {
+      if (v == null || v === '' || typeof v === 'boolean') return null;
+      const s = String(v).trim();
+      const n = Number(s.match(/\d+(\.\d+)?/)?.[0]);
+      if (/^\d+(\.\d+)?$/.test(s)) { // nombre seul : horodatage (ms ou s) ou nombre de secondes
+        if (n > 1e12) return Math.max(0, (n - now) / 1000);
+        if (n > 1e9) return Math.max(0, n - now / 1000);
+        return n;
+      }
+      if (/^\d+(\.\d+)?\s*(s|sec|secondes?)$/i.test(s)) return n;
+      if (/^\d+(\.\d+)?\s*(min|minutes?)$/i.test(s)) return n * 60;
+      if (/^\d+(\.\d+)?\s*(h|heures?)$/i.test(s)) return n * 3600;
+      const t = Date.parse(s);
+      return Number.isNaN(t) ? null : Math.max(0, (t - now) / 1000);
+    },
+    /** Heure de reprise indiquée par le jeu dans sa réponse « limite quotidienne » (secondes à attendre), ou null si elle n'en donne aucune. */
+    dailyLimitHint(d, now = Date.now()) {
+      for (const k of ['retry_after', 'retryAfter', 'reset_at', 'resetAt', 'resets_at', 'reset', 'resets_in', 'available_at', 'next_reset', 'next_available_at']) {
+        const h = L.waitHint(d?.[k], now);
+        if (h != null && h >= 30) return h; // moins de 30 s : ce n'est pas la fin d'une limite du jour
+      }
+      return null;
+    },
+    /**
+     * Attente avant de réessayer l'ouverture après « limite quotidienne atteinte » : l'heure de reprise du jeu si elle est connue (+ 30 s de marge,
+     * 24 h au plus), sinon un nouvel essai toutes les `minutes` minutes (30 par défaut, entre 5 et 240). Rend des secondes.
+     */
+    dailyLimitWait({ hintS = null, minutes = 30 } = {}) {
+      if (Number.isFinite(hintS) && hintS >= 30) return Math.min(24 * 3600, Math.round(hintS) + 30);
+      return Math.min(240, Math.max(5, Math.round(Number(minutes)) || 30)) * 60;
+    },
     /**
      * Type de compte d'après le texte de la page Paquets : 'pro' (encadré « Pack PRO du jour », à ouvrir ou déjà réclamé, « Reviens demain »),
      * 'classic' (proposition de passer Pro), ou null (rien de concluant : page pas encore affichée).

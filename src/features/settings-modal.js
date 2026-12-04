@@ -6,9 +6,9 @@
 
   WMX.DEFAULTS = {
     speed: 'normal', order: 'rarity', images: true, openParallel: true,
-    stopOn: 'off', reserve: 0, fullStockOpen: true, anticipate: true,
+    stopOn: 'off', reserve: 0, fullStockOpen: true, anticipate: true, dailyLimitWait: true, dailyLimitRetryMin: 30,
     quickPct: -10, quickDuration: '1h', quickPrudent: false, auctionBubble: true, auctionNotify: true, autoReload: true,
-    autoDefaultMode: 'time', autoDefaultSecs: 35, autoCapMode: 'avg', autoCapW: 100, autoCapPct: 20, autoDefaultOn: false, watchMax: 12, autoSell: false, autoSellTags: 'VENTE', autoSellMax: 5, autoSellCap: 500, autoSellOrder: 'avg', autoSellPriorityRar: '', autoSellStrict: true, autoSellRelistLimit: true, autoSellRelistMax: 4, quickNoSalePrice: 10, cardStyle: true, cardShowDesc: true, cardShowStats: true,
+    autoDefaultMode: 'time', autoDefaultSecs: 35, autoCapMode: 'avg', autoCapW: 100, autoCapPct: 20, autoDefaultOn: false, watchMax: 12, autoSell: false, autoSellTags: 'VENTE', autoSellMax: 5, autoSellCap: 500, autoSellOrder: 'avg', autoSellPriorityRar: '', autoSellStrict: true, autoSellRelistLimit: true, autoSellRelistMax: 4, autoSellRotate: false, quickNoSalePrice: 10, cardStyle: true, cardShowDesc: true, cardShowStats: true,
     avgStyle: 'pill', avgCollection: true, avgMarket: true, avgBubble: true, avgGlobal: true, avgProfiles: true, avgTrades: true, avgReveal: true,
   };
 
@@ -56,6 +56,8 @@
           options: [...Array(10).keys()].map((i) => [i, plural(i, 'paquet')]) },
         { key: 'fullStockOpen', type: 'toggle', label: 'Ouvrir quand le stock est plein', desc: 'Stock plein (par exemple 20/20), ouvre aussitôt les paquets au-dessus de la réserve pour ne pas bloquer la régénération.' },
         { key: 'anticipate', type: 'toggle', label: 'Anticiper le blocage du stock', desc: 'Ouvre un paquet plus tôt si le stock risque d’être plein avant la prochaine ouverture planifiée.' },
+        { key: 'dailyLimitWait', type: 'toggle', label: 'Limite quotidienne : attendre et réessayer', desc: 'Quand le jeu dit « limite quotidienne atteinte », l’ouverture auto se met en pause au lieu de s’arrêter, puis réessaie.', help: 'Activé (recommandé) : l’ouverture auto reste active, garde les cartes déjà tirées et réessaie à l’heure indiquée par le jeu, sinon toutes les N minutes : vous ne perdez plus de paquets parce qu’elle s’était arrêtée. Désactivé : elle s’arrête et montre les cartes, comme avant.' },
+        { key: 'dailyLimitRetryMin', type: 'number', min: 5, max: 240, step: 5, showIf: 'dailyLimitWait', label: 'Nouvel essai toutes les (min)', desc: 'Délai entre deux essais quand le jeu n’indique pas l’heure de reprise (30 par défaut). Chaque essai ne coûte qu’une requête.' },
       ],
     },
     {
@@ -81,8 +83,9 @@
         { key: 'autoSellMax', type: 'number', min: 1, max: 10, step: 1, label: 'Enchères actives visées', desc: 'Nombre d’enchères en cours que l’assistant complète (vos ventes manuelles comptent).', help: 'L’assistant complète jusqu’à ce nombre d’enchères en cours (vos ventes manuelles comptent). Jamais plus que la limite de votre compte, lue sur le jeu : 5 enchères en compte classique, 10 en compte Pro.' },
         { key: 'autoSellPriorityRar', type: 'rarityOrder', label: 'Raretés à vendre', desc: 'Toutes les raretés, ou seulement celles de la liste, dans leur ordre (n°1 d’abord).', help: '« Toutes les raretés » : aucune restriction. « Seulement celles-ci » : l’assistant ne vend QUE les raretés de la liste, dans leur ordre (n°1 d’abord). Les cartes étiquetées d’une autre rareté ne sont jamais mises en vente. Quand il n’en reste plus, la bulle des enchères le dit.' },
         { key: 'autoSellStrict', type: 'toggle', label: 'Une rareté à la fois', desc: 'Activé : la rareté suivante attend qu’il ne reste plus aucune carte de la précédente.', help: 'Activé (recommandé) : la rareté n°2 n’est mise en vente que lorsqu’il ne reste plus aucune carte n°1 à vendre, y compris celles déjà en vente qui pourraient revenir invendues. Les places restent libres en attendant. Désactivé : les places libres sont complétées avec la rareté suivante. Une favorite ou une carte au-dessus du prix maximum ne retient jamais la liste.' },
-        { key: 'autoSellRelistLimit', type: 'toggle', label: 'Limiter les remises en vente', desc: 'Activé : une carte invendue n’est remise en vente qu’un nombre limité de fois par 24 h.', help: 'Activé : une carte qui revient invendue n’est remise en vente qu’un nombre limité de fois par 24 h, puis l’assistant passe aux autres cartes (elle est reprise quand la plus ancienne mise en vente a plus de 24 h). Désactivé : remise en vente sans limite tant qu’elle ne trouve pas preneur.' },
-        { key: 'autoSellRelistMax', type: 'number', min: 1, max: 50, step: 1, showIf: 'autoSellRelistLimit', label: 'Mises en vente par carte (sur 24 h)', desc: 'Nombre de fois qu’une même carte peut être mise en vente par l’assistant sur 24 h, échecs compris (4 par défaut).' },
+        { key: 'autoSellRotate', type: 'toggle', label: 'Rotation des cartes', desc: 'Une carte déjà mise en vente ne repasse qu’après toutes les autres (un tour complet), sans limite par jour.', help: 'Pour une grande étiquette de vente (des milliers de cartes) : l’assistant ne retente plus toujours les mêmes cartes. Une carte mise en vente dans le tour en cours attend que toutes les autres, étiquettes de vente confondues, aient eu leur tour ; puis un nouveau tour commence. Il n’y a plus de limite par 24 h. Avec « Une rareté à la fois », une rareté est finie quand toutes ses cartes sont passées (vendues ou non). L’avancement du tour est dans « État de l’assistant ».' },
+        { key: 'autoSellRelistLimit', type: 'toggle', hideIf: 'autoSellRotate', label: 'Limiter les remises en vente', desc: 'Activé : une carte invendue n’est remise en vente qu’un nombre limité de fois par 24 h.', help: 'Activé : une carte qui revient invendue n’est remise en vente qu’un nombre limité de fois par 24 h, puis l’assistant passe aux autres cartes (elle est reprise quand la plus ancienne mise en vente a plus de 24 h). Désactivé : remise en vente sans limite tant qu’elle ne trouve pas preneur.' },
+        { key: 'autoSellRelistMax', type: 'number', min: 1, max: 50, step: 1, showIf: 'autoSellRelistLimit', hideIf: 'autoSellRotate', label: 'Mises en vente par carte (sur 24 h)', desc: 'Nombre de fois qu’une même carte peut être mise en vente par l’assistant sur 24 h, échecs compris (4 par défaut).' },
         { key: 'autoSellOrder', type: 'select', label: 'Ordre dans une même rareté', desc: 'Quelles cartes l’assistant met en vente en premier (sans liste de raretés : parmi toutes les cartes étiquetées).',
           options: [['avg', 'Meilleure moyenne d’abord'], ['avgLow', 'Moyenne la plus basse d’abord'], ['rarityHigh', 'Raretés les plus hautes d’abord'], ['rarityLow', 'Raretés les plus basses d’abord']] },
       ],
@@ -359,7 +362,7 @@
         b.addEventListener('click', () => {
           draft[it.key] = !draft[it.key]; b.setAttribute('aria-checked', String(draft[it.key]));
           // Réglages qui dépendent de cet interrupteur (showIf) : affichés seulement quand il est activé.
-          b.closest('.wmx-rows')?.querySelectorAll(`[data-show-if="${it.key}"]`).forEach((row) => { row.hidden = !draft[it.key]; });
+          b.closest('.wmx-rows')?.querySelectorAll('[data-show-if], [data-hide-if]').forEach((row) => { row.hidden = rowHidden(row.dataset.showIf, row.dataset.hideIf); });
         });
         return b;
       }
@@ -380,6 +383,7 @@
       return b;
     };
 
+    const rowHidden = (showIf, hideIf) => !!((showIf && !draft[showIf]) || (hideIf && draft[hideIf]));
     const render = () => {
       document.querySelectorAll('.wmx-tip').forEach((t) => t.remove()); // infobulle restée ouverte : elle part avec la page de réglages
       lastGroup = group;
@@ -392,9 +396,9 @@
       content.replaceChildren(...visible.filter((sec) => g.sections.includes(sec.title)).map((sec) => el('section', { class: 'wmx-sec' },
         el('h3', {}, sec.title), el('p', {}, sec.desc),
         el('div', { class: 'wmx-rows' }, ...sec.items.map((it) => {
-          const row = el('div', { class: `wmx-setrow${it.showIf ? ' wmx-setrow--sub' : ''}`, ...(it.showIf ? { 'data-show-if': it.showIf } : {}) },
+          const row = el('div', { class: `wmx-setrow${it.showIf ? ' wmx-setrow--sub' : ''}`, ...(it.showIf ? { 'data-show-if': it.showIf } : {}), ...(it.hideIf ? { 'data-hide-if': it.hideIf } : {}) },
             el('div', {}, (it.help ? el('div', { class: 'wmx-set-head' }, el('strong', {}, it.label), helpTip(it.help)) : el('strong', {}, it.label)), el('small', {}, it.desc)), control(it));
-          if (it.showIf) row.hidden = !draft[it.showIf]; // réglage dépendant : caché tant que son interrupteur est désactivé
+          if (it.showIf || it.hideIf) row.hidden = rowHidden(it.showIf, it.hideIf); // réglage dépendant : caché tant que son interrupteur est désactivé (showIf), ou dès qu'un autre est activé (hideIf)
           return row;
         })))));
     };

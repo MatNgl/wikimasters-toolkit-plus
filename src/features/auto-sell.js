@@ -6,7 +6,8 @@
 // le verrou, et seulement tant que l'assistant est activé (un onglet où il est désactivé ne bloque jamais les autres).
 // Garde-fous : jamais une carte favorite ; une vente annulée à la main écarte la carte 12 h ; 2 échecs de suite l'écartent 6 h ;
 // jamais une carte dont le prix de départ dépasse le plafond choisi (500 W par défaut) ; au plus N mises en vente automatiques par carte (réglage « Limiter les remises en vente », 4 par défaut, désactivable)
-// et par jour ; jamais plus d'enchères actives que le nombre choisi.
+// et par jour ; jamais plus d'enchères actives que le nombre choisi. Mode « rotation » (réglage) : une carte déjà mise en vente dans le tour en cours ne repasse
+// qu'après toutes les autres (sans limite par jour), puis un nouveau tour commence : avec des milliers de cartes étiquetées, chacune a sa chance.
 // Visibilité : chaque passe publie son état : ligne dans la bulle des enchères, fenêtre « Détails » (pourquoi telle carte n'est pas
 // mise en vente, prochaines cartes), bouton « Lancer maintenant ».
 (() => {
@@ -14,7 +15,7 @@
   const H = WMX.logic.HOUR;
   const EVERY = 45000;
   const PAUSE = 3 * 60000; // pause après une mise en vente que le jeu n'a pas enregistrée
-  const S = { skip: {}, log: {}, fails: {}, follow: {}, retagDone: {}, leader: !WMX.lock.available, busy: false, wanted: false, purged: new Set(), release: null, shared: null, painters: new Set() };
+  const S = { skip: {}, log: {}, origin: {}, round: { n: 1, done: {}, since: Date.now() }, fails: {}, follow: {}, retagDone: {}, leader: !WMX.lock.available, busy: false, wanted: false, purged: new Set(), release: null, shared: null, painters: new Set() };
   const on = () => !!WMX.settings?.autoSell;
   const tags = () => String(WMX.settings?.autoSellTags || '').split(',').map((t) => t.trim()).filter(Boolean);
   const cap = () => Math.max(1, Number(WMX.settings?.autoSellCap) || 500);
@@ -24,9 +25,10 @@
   const rarList = () => [...new Set(String(WMX.settings?.autoSellPriorityRar || '').split(/[\s,;]+/).map((r) => r.trim().toUpperCase()).filter(Boolean))];
   const strict = () => WMX.settings?.autoSellStrict !== false;
   /** Mises en vente automatiques permises par carte sur 24 h glissantes : le réglage (1 à 50, 4 par défaut), ou sans limite s'il est désactivé. */
-  const relistMax = () => (WMX.settings?.autoSellRelistLimit === false ? Infinity : Math.max(1, Math.min(50, Math.round(Number(WMX.settings?.autoSellRelistMax) || 4))));
+  const rotate = () => WMX.settings?.autoSellRotate === true;
+  const relistMax = () => (rotate() || WMX.settings?.autoSellRelistLimit === false ? Infinity : Math.max(1, Math.min(50, Math.round(Number(WMX.settings?.autoSellRelistMax) || 4))));
   const RNAME = { L: 'Légendaire', UR: 'Ultra rare', SR: 'Super rare', R: 'Rare', PC: 'Peu commune', C: 'Commune' };
-  const REASONS = { gone: 'plus dans votre collection (vendue ?)', favorite: 'favorite (verrouillée)', busy: 'déjà en vente ou en file', skipped: 'écartée temporairement', capped: 'trop chère pour l’assistant', get perDay() { return `limite de ${relistMax()} mise${relistMax() > 1 ? 's' : ''} en vente par 24 h atteinte (réglable dans les paramètres)`; }, later: 'rareté suivante : attend la fin de la précédente' };
+  const REASONS = { gone: 'plus dans votre collection (vendue ?)', favorite: 'favorite (verrouillée)', busy: 'déjà en vente ou en file', skipped: 'écartée temporairement', capped: 'trop chère pour l’assistant', get perDay() { return `limite de ${relistMax()} mise${relistMax() > 1 ? 's' : ''} en vente par 24 h atteinte (réglable dans les paramètres)`; }, later: 'rareté suivante : attend la fin de la précédente', round: 'déjà passée dans ce tour de rotation : attend que toutes les autres le soient' };
   const plural = (n, w) => `${n} ${w}${n > 1 ? 's' : ''}`;
   /** Cartes mises en vente par l'assistant qui peuvent encore revenir (en vente, ou revenues invendues et en attente de leur étiquette). */
   const pendingSales = () => Object.entries(retag.mem).map(([card_id, m]) => ({ card_id, rarity: m.rarity }));
@@ -34,7 +36,7 @@
   function rarSummary(b, capW) {
     if (!b) return '';
     return [b.eligible && `${b.eligible} à vendre`, b.onSale && `${b.onSale} en vente`, b.waiting && `${plural(b.waiting, 'écartée')} pour un temps`,
-      b.capped && `${b.capped} trop chère${b.capped > 1 ? 's' : ''} (> ${capW} W)`, b.favorite && plural(b.favorite, 'favorite')].filter(Boolean).join(' · ');
+      b.done && `${plural(b.done, 'passée')} dans ce tour`, b.capped && `${b.capped} trop chère${b.capped > 1 ? 's' : ''} (> ${capW} W)`, b.favorite && plural(b.favorite, 'favorite')].filter(Boolean).join(' · ');
   }
 
   async function skipCard(id, ms) {
@@ -42,6 +44,53 @@
     cur[id] = Date.now() + ms;
     S.skip = cur;
     await WMX.store.set('autoSellSkip', cur);
+  }
+
+  // ---- Étiquettes d'origine ----
+  // Le jeu RETIRE les étiquettes d'une carte mise en vente, et la copie locale de la collection peut déjà le refléter quand l'extension veut s'en
+  // souvenir (avant : l'étiquette était alors perdue, et le rattrapage remettait toujours la PREMIÈRE étiquette de vente : avec plusieurs étiquettes de vente,
+  // des cartes revenaient mal étiquetées). Les étiquettes de vente de chaque carte sont donc relevées au moment du choix, AVANT l'envoi au jeu, et gardées à part
+  // (une entrée par carte : { tags, title, rarity, t }), écrites sans écraser celles des autres onglets.
+  const ORIGIN_KEEP = 30 * 24 * H;
+  const saleTagsOf = (it) => {
+    const wanted = new Set(tags().map((t) => t.toLowerCase()));
+    return [...new Set((it?.tags || []).map((t) => t.name).filter((n) => wanted.has(String(n).toLowerCase())))];
+  };
+  async function noteOrigin(picks) {
+    const now = Date.now();
+    const mine = {};
+    for (const it of picks) { const t = saleTagsOf(it); if (t.length) mine[it.card_id] = { tags: t, title: it.title, rarity: it.rarity, t: now }; }
+    if (!Object.keys(mine).length) return;
+    Object.assign(S.origin, mine); // tout de suite en mémoire : la mise en vente peut aboutir avant l'écriture
+    const cur = await WMX.store.get('autoSellOrigin', {}); // relu avant d'écrire : un autre onglet a pu en noter d'autres
+    const out = Object.fromEntries(Object.entries({ ...cur, ...mine }).filter(([, v]) => now - (v.t || 0) < ORIGIN_KEEP));
+    S.origin = out;
+    await WMX.store.set('autoSellOrigin', out);
+  }
+
+  // ---- Rotation ----
+  // Tour en cours : { n, done: { card_id: date de la mise en vente }, since }. Une carte est « passée » quand le jeu a enregistré sa mise en vente ; elle ne repasse que
+  // lorsque toutes les autres éligibles sont passées (fin du tour), puis un nouveau tour part de zéro. Écrit sans écraser les autres onglets (relu avant d'écrire).
+  async function markRound(id) {
+    if (!rotate() || !id) return;
+    const now = Date.now();
+    S.round.done[id] = now; // tout de suite en mémoire (plusieurs mises en vente de suite : aucune n'est perdue)
+    const cur = await WMX.store.get('autoSellRound', null);
+    if (cur && cur.n > S.round.n) S.round = { ...cur, done: { ...cur.done, [id]: now } }; // un autre onglet a commencé un nouveau tour : on le suit
+    else if (cur && cur.n === S.round.n) S.round = { ...S.round, done: { ...cur.done, ...S.round.done } }; // même tour : on réunit les cartes passées des deux onglets
+    await WMX.store.set('autoSellRound', S.round);
+  }
+  async function newRound(prev) {
+    S.round = { n: (prev?.n || S.round.n || 1) + 1, done: {}, since: Date.now() };
+    await WMX.store.set('autoSellRound', S.round);
+  }
+  /** « Tour 2 : 1 230 / 4 000 cartes passées · fin du tour dans ~3 j » (fin estimée d'après le rythme depuis le début du tour, une fois assez de recul). */
+  function roundText(r) {
+    if (!r) return '';
+    const n = (x) => Number(x).toLocaleString('fr-FR');
+    const elapsed = Date.now() - (r.since || 0);
+    const eta = r.done >= 5 && elapsed > H && r.todo > 0 ? ` · fin du tour dans ~${WMX.logic.holdText(elapsed * (r.todo / r.done))}` : '';
+    return `Tour ${r.n} : ${n(r.done)} / ${n(r.total)} cartes passées${eta}`;
   }
 
   // ---- état publié ----
@@ -96,7 +145,7 @@
       if (!items.length) return done('no-inventory', WMX.inventory.isLoading() ? 'chargement de la collection en cours, reprise à la prochaine passe' : 'collection indisponible pour le moment, nouvelle tentative à la prochaine passe');
       // Passe sautée (file occupée, jeu qui freine) : les chiffres de la dernière passe complète restent affichés (cartes étiquetées, éligibles,
       // raretés…) avec le nombre d'enchères en cours à jour. Avant : « 0/10 en vente · 0 carte(s) étiquetée(s) · 0 éligible(s) », alarmant à tort.
-      const KEEP = ['tagged', 'eligible', 'counts', 'order', 'current', 'byRar', 'outside', 'strict', 'gameTagged', 'next', 'excluded', 'free'];
+      const KEEP = ['tagged', 'eligible', 'counts', 'order', 'current', 'byRar', 'outside', 'strict', 'gameTagged', 'next', 'excluded', 'free', 'round'];
       const kept = () => ({ ...Object.fromEntries(KEEP.filter((k) => S.shared && k in S.shared).map((k) => [k, S.shared[k]])), active: Math.max(WMX.quick.count(), (WMX.auctions?.state?.()?.selling || []).length) });
       if (WMX.quick.isRunning()) return done('queue-busy', 'file d’attente occupée, reprise à la fin', { ...kept(), queued: WMX.quick.queued() });
       if ((WMX.gameBlockedUntil || 0) > now) return done('paused', `le jeu a refusé les dernières demandes : l’assistant le laisse tranquille jusqu’à ${fmtAt(WMX.gameBlockedUntil)}`, kept());
@@ -105,7 +154,14 @@
       const active = WMX.quick.count();
       const free = Math.min(st.target - active, WMX.quick.max() - active);
       const busy = new Set(items.filter((it) => WMX.quick.stateOf(it.card_id) !== 'idle').map((it) => it.card_id));
-      const plan = WMX.logic.autoSellPlan(items, { tags: st.tags, busy, gone: (it) => WMX.quick.notOwned(it.card_id), skip: S.skip, log: S.log, now, perDay: relistMax(), cap: st.cap, order: WMX.settings?.autoSellOrder, priorityRar: rarList(), strict: strict(), pending: pendingSales(), avg: (it) => WMX.prices.get(it.card_id, it.rarity)?.avg || 0 });
+      const makePlan = () => WMX.logic.autoSellPlan(items, { tags: st.tags, busy, gone: (it) => WMX.quick.notOwned(it.card_id), skip: S.skip, log: S.log, now, perDay: relistMax(), round: rotate() ? S.round.done : undefined, cap: st.cap, order: WMX.settings?.autoSellOrder, priorityRar: rarList(), strict: strict(), pending: pendingSales(), avg: (it) => WMX.prices.get(it.card_id, it.rarity)?.avg || 0 });
+      let plan = makePlan();
+      if (plan.round?.over) { // rotation : toutes les cartes sont passées, un nouveau tour part de zéro
+        const prev = S.round;
+        WMX.journal?.add('Assistant de vente', `Tour ${prev.n} terminé : ${plan.round.done} carte${plan.round.done > 1 ? 's' : ''} passée${plan.round.done > 1 ? 's' : ''} ; le tour ${prev.n + 1} commence`);
+        await newRound(prev);
+        plan = makePlan();
+      }
       // Les cartes que le jeu dit ne plus être à nous sont retirées de l'inventaire en mémoire (une seule fois).
       for (const e of plan.excluded) {
         if (e.reason !== 'gone' || S.purged.has(e.card_id)) continue;
@@ -117,9 +173,10 @@
       const detail = {
         active, queued: 0, free: Math.max(0, free), tagged: plan.tagged, eligible: plan.eligible.length, counts,
         order: plan.order, current: plan.current, byRar: plan.byRar, outside: plan.outside, strict: strict() && plan.order.length > 0,
+        round: plan.round ? { ...plan.round, n: S.round.n, since: S.round.since } : null,
         gameTagged: (() => { const n = st.tags.map((t) => WMX.inventory.tagCount(t)).filter((x) => x != null); return n.length ? n.reduce((a, b) => a + b, 0) : null; })(), // nombre annoncé par le jeu : sert à repérer une copie périmée
         next: plan.eligible.slice(0, 10).map((it) => ({ title: it.title, rarity: it.rarity, avg: Math.round(WMX.prices.get(it.card_id, it.rarity)?.avg || 0) })),
-        excluded: plan.excluded.slice(0, 60).map((e) => ({ title: e.title, rarity: e.rarity, reason: e.reason, until: e.until, avg: Math.round(e.avg || 0) })),
+        excluded: plan.excluded.filter((e) => e.reason !== 'round').slice(0, 60).map((e) => ({ title: e.title, rarity: e.rarity, reason: e.reason, until: e.until, avg: Math.round(e.avg || 0) })),
       };
       noteRarityProgress(plan, st);
       followUp(plan, free, st);
@@ -141,6 +198,7 @@
       for (const it of picks) (S.log[it.card_id] = (S.log[it.card_id] || []).filter((t) => now - t < 24 * H)).push(now);
       WMX.store.set('autoSellLog', S.log);
       WMX.journal?.add('Assistant de vente', `${picks.length} carte${picks.length > 1 ? 's' : ''} mise${picks.length > 1 ? 's' : ''} en file : ${picks.map((p) => p.title).join(', ')}`);
+      await noteOrigin(picks); // étiquettes de vente de chaque carte, relevées AVANT que le jeu ne les retire
       WMX.quick.bulk('launch', picks, { cap: st.cap });
       return done('listed', `${picks.length} carte${picks.length > 1 ? 's' : ''} mise${picks.length > 1 ? 's' : ''} en file à ${fmtAt(now)}`, { ...detail, queued: picks.length });
     } finally { S.busy = false; }
@@ -172,7 +230,7 @@
     if (!plan.order.length) return;
     const k = `${st.tags.join(',')}|${plan.order.join(',')}`;
     const prev = S.progress?.k === k ? S.progress : { k, current: plan.current, emptyNotified: false };
-    if (plan.current && prev.current && plan.current !== prev.current) WMX.journal?.add('Assistant de vente', `Plus aucune ${prev.current} à vendre : passage aux ${plan.current}`);
+    if (plan.current && prev.current && plan.current !== prev.current) WMX.journal?.add('Assistant de vente', plan.round ? `Toutes les ${prev.current} sont passées dans ce tour : passage aux ${plan.current}` : `Plus aucune ${prev.current} à vendre : passage aux ${plan.current}`);
     const left = plan.order.some((r) => { const b = plan.byRar[r]; return b && b.eligible + b.waiting + b.onSale > 0; });
     if (!left && !prev.emptyNotified) {
       const capped = plan.order.reduce((n, r) => n + (plan.byRar[r]?.capped || 0), 0);
@@ -238,8 +296,11 @@
     const wanted = new Set(tags().map((t) => t.toLowerCase()));
     if (!wanted.size) return;
     const rows = WMX.inventory.items().filter((x) => x.card_id === cardId);
-    const it = rows[0];
-    const mine = [...new Set(rows.flatMap((x) => x.tags || []).map((t) => t.name).filter((n) => wanted.has(String(n).toLowerCase())))];
+    // D'abord les étiquettes relevées au moment du choix de la carte (le jeu les a retirées depuis), sinon celles de la copie de la collection.
+    const o = S.origin[cardId];
+    const known = o && Date.now() - (o.t || 0) < 6 * H ? (o.tags || []).filter((n) => wanted.has(String(n).toLowerCase())) : [];
+    const it = rows[0] || (known.length ? { title: o.title, rarity: o.rarity } : undefined);
+    const mine = known.length ? known : [...new Set(rows.flatMap((x) => x.tags || []).map((t) => t.name).filter((n) => wanted.has(String(n).toLowerCase())))];
     if (!mine.length) {
       WMX.journal?.add('Assistant de vente', `« ${it?.title || title || cardId} » mise en vente SANS étiquette de vente connue (${it ? `étiquettes vues : ${[...new Set(rows.flatMap((x) => x.tags || []).map((t) => t.name))].join(', ') || 'aucune'}` : 'carte absente de la copie de la collection'}) : si elle revient invendue, seul le rattrapage (toutes les 2 min) pourra lui remettre ${tags()[0]}`, 'warn');
       return;
@@ -346,16 +407,20 @@
       if (n.n >= 3) continue;
       S.netTries[id] = { n: n.n + 1, t: n.t };
       const title = a.card?.wikipedia_title || it?.title || id;
-      retag.mem[id] = { tags: [tags()[0]], title, rarity: it?.rarity || WMX.normRarity(a.snapshot_rarity) || a.snapshot_rarity, at: new Date(a.end_at).getTime() - 60000, done: 0, tries: 0, nextAt: 0 };
-      WMX.journal?.add('Assistant de vente', `« ${title} » est revenue invendue sans étiquette de vente (oubliée par la mémoire de l’assistant) : rattrapage, l’étiquette ${tags()[0]} va lui être remise`, 'warn');
+      // Étiquette(s) d'origine relevées à la mise en vente ; seulement à défaut, la première étiquette de vente (on ne sait pas laquelle la carte portait).
+      const known = (S.origin[id]?.tags || []).filter((n) => wanted.has(String(n).toLowerCase()));
+      const back = known.length ? known : [tags()[0]];
+      retag.mem[id] = { tags: back, title, rarity: it?.rarity || WMX.normRarity(a.snapshot_rarity) || a.snapshot_rarity, at: new Date(a.end_at).getTime() - 60000, done: 0, tries: 0, nextAt: 0 };
+      WMX.journal?.add('Assistant de vente', `« ${title} » est revenue invendue sans étiquette de vente (oubliée par la mémoire de l’assistant) : rattrapage, l’étiquette ${back.join(', ')} va lui être remise${known.length ? '' : ' (la première étiquette de vente : celle qu’elle portait n’est pas connue)'}`, 'warn');
     }
   }
   const retagSafely = () => WMX.lock('wmx-retag', { ifAvailable: true }, async (l) => { if (l) await retagPass(); });
 
   async function resetSkips() {
     S.skip = {}; S.log = {}; S.pauseUntil = 0;
-    await WMX.store.set('autoSellSkip', {}); await WMX.store.set('autoSellLog', {});
-    WMX.toast?.('Écarts et compteurs journaliers remis à zéro : toutes les cartes étiquetées redeviennent éligibles.', 5000);
+    S.round = { n: S.round.n + 1, done: {}, since: Date.now() }; // rotation : un nouveau tour part de zéro (le numéro ne recule jamais : tous les onglets suivent le plus récent)
+    await WMX.store.set('autoSellSkip', {}); await WMX.store.set('autoSellLog', {}); await WMX.store.set('autoSellRound', S.round);
+    WMX.toast?.('Écarts et compteurs journaliers remis à zéro, nouveau tour de rotation : toutes les cartes étiquetées redeviennent éligibles.', 5000);
     if (S.leader) tick();
   }
 
@@ -386,6 +451,7 @@
       if (on() && st) {
         parts.push(el('div', { class: 'wmx-as-meta' },
           `Dernière passe : ${fmtAt(st.t)} · prochaine dans ${fmtIn(st.nextAt - Date.now())} · ${st.target} enchère${st.target > 1 ? 's' : ''} visée${st.target > 1 ? 's' : ''} · plafond de départ ${st.cap} W`));
+        if (st.round) parts.push(el('div', { class: 'wmx-as-meta wmx-as-round', title: 'Rotation : une carte déjà mise en vente dans ce tour ne repasse qu’après toutes les autres, sans limite par jour.' }, roundText(st.round)));
         parts.push(el('div', { class: 'wmx-as-meta' }, `Étiquettes : ${(st.tags || []).join(', ') || '—'} · ${st.tagged ?? 0} carte(s) étiquetée(s)${st.gameTagged != null && st.gameTagged !== st.tagged ? ` (le jeu en compte ${st.gameTagged} : mise à jour en cours)` : ''} · ${st.eligible ?? 0} éligible(s)`));
         if (st.order?.length) {
           parts.push(el('h4', {}, `Raretés à vendre${st.strict ? ' (dans l’ordre, une à la fois)' : ' (dans l’ordre)'}`));
@@ -425,6 +491,8 @@
       WMX.gameBlockN = await WMX.store.get('gameBlockN', 0);              // refus d'affilée (la pause grandit à chaque refus)
       S.skip = await WMX.store.get('autoSellSkip', {});
       S.log = await WMX.store.get('autoSellLog', {});
+      S.origin = await WMX.store.get('autoSellOrigin', {});
+      S.round = (await WMX.store.get('autoSellRound', null)) || S.round;
       retag.mem = await WMX.store.get('autoSellRetag', {});
       S.follow = await WMX.store.get('autoSellFollow', {});
       S.retagDone = await WMX.store.get('autoSellRetagDone', {});
@@ -440,6 +508,8 @@
         if (c.wmxSettings?.newValue) { Object.assign(WMX.settings, WMX.migrateSettings({ ...c.wmxSettings.newValue })); window.dispatchEvent(new CustomEvent('wmx:settings')); }
         if (c.autoSellStatus) { S.shared = c.autoSellStatus.newValue || null; paintAll(); }
         if (c.autoSellSkip) S.skip = c.autoSellSkip.newValue || {};
+        if (c.autoSellRound?.newValue) S.round = c.autoSellRound.newValue;
+        if (c.autoSellOrigin) S.origin = { ...S.origin, ...(c.autoSellOrigin.newValue || {}) };
         if (c.autoSellRetag) retag.mem = c.autoSellRetag.newValue || {};
         if (c.autoSellFollow) S.follow = c.autoSellFollow.newValue || {};
         // Étiquette remise dans un autre onglet : les cartes étiquetées sont relues à la prochaine passe (la carte revenue est vue tout de suite).
@@ -472,7 +542,7 @@
           }
         }
         if (op.type !== 'launch') return;
-        if (res.ok) { delete S.fails[op.item.card_id]; rememberSaleTags(op.item.card_id, op.item.title); return; }
+        if (res.ok) { delete S.fails[op.item.card_id]; rememberSaleTags(op.item.card_id, op.item.title); markRound(op.item.card_id); return; }
         if (res.blocked) return; // le jeu bloque les requêtes (403) : longue pause (WMX.gameBlockedUntil, posée par la file), la carte n'y est pour rien
         // « Vous ne possédez pas cette carte » : elle revient d'une enchère invendue et le jeu ne l'a pas encore rendue. Ce n'est ni un échec de la
         // carte ni un blocage du jeu : on la laisse de côté 2 minutes, sans mettre l'assistant en pause.

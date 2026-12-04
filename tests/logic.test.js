@@ -416,6 +416,77 @@ test('assistant de vente : limite de mises en vente par carte sur 24 h réglable
   assert.equal(reason(undefined), 'eligible', 'par défaut : 4');
 });
 
+test('paquets : limite quotidienne — heure de reprise lue dans la réponse du jeu, sinon nouvel essai toutes les N minutes', () => {
+  const now = Date.UTC(2026, 11, 4, 12, 0, 0);
+  assert.equal(L.waitHint(90, now), 90, 'nombre de secondes');
+  assert.equal(L.waitHint('5 s', now), 5);
+  assert.equal(L.waitHint('2 min', now), 120);
+  assert.equal(L.waitHint('1 h', now), 3600);
+  assert.equal(L.waitHint(new Date(now + 3600_000).toISOString(), now), 3600, 'date ISO');
+  assert.equal(L.waitHint(Math.round((now + 600_000) / 1000), now), 600, 'horodatage en secondes');
+  assert.equal(L.waitHint(now + 600_000, now), 600, 'horodatage en millisecondes');
+  assert.equal(L.waitHint('demain', now), null);
+  assert.equal(L.waitHint(null, now), null);
+  assert.equal(L.dailyLimitHint({ retry_after: 7200 }, now), 7200);
+  assert.equal(L.dailyLimitHint({ reset_at: new Date(now + 1800_000).toISOString() }, now), 1800);
+  assert.equal(L.dailyLimitHint({ retry_after: 5 }, now), null, 'moins de 30 s : pas la fin d’une limite du jour');
+  assert.equal(L.dailyLimitHint({ error: 'Limite quotidienne' }, now), null);
+  assert.equal(L.dailyLimitWait({}), 1800, '30 min par défaut');
+  assert.equal(L.dailyLimitWait({ minutes: 10 }), 600);
+  assert.equal(L.dailyLimitWait({ minutes: 1 }), 300, '5 min au moins');
+  assert.equal(L.dailyLimitWait({ minutes: 9999 }), 240 * 60, '4 h au plus');
+  assert.equal(L.dailyLimitWait({ hintS: 7200, minutes: 30 }), 7230, 'l’heure du jeu + 30 s de marge');
+  assert.equal(L.dailyLimitWait({ hintS: 10 * 86400 }), 86400, '24 h au plus');
+});
+
+test('assistant de vente, rotation : une carte déjà passée attend que toutes les autres le soient, sans limite par jour ; fin de tour détectée', () => {
+  const now = 10 * 86400000;
+  const mk = (id, rarity = 'R', extra = {}) => ({ card_id: id, title: id, rarity, count: 1, tags: [{ name: 'VENTE' }], ...extra });
+  const items = [mk('a'), mk('b'), mk('c'), mk('fav', 'R', { starred: true })];
+  const avg = (it) => ({ a: 300, b: 200, c: 100 }[it.card_id] || 0);
+  const plan = (round, extra = {}) => L.autoSellPlan(items, { tags: ['VENTE'], now, perDay: Infinity, avg, round, ...extra });
+  assert.deepEqual(plan({}).eligible.map((i) => i.card_id), ['a', 'b', 'c'], 'début de tour : tout le monde, meilleure moyenne d’abord');
+  const mid = plan({ a: now - 1000 });
+  assert.deepEqual(mid.eligible.map((i) => i.card_id), ['b', 'c'], 'a est passée : elle laisse sa place aux autres, même si elle a la meilleure moyenne');
+  assert.equal(mid.excluded.find((e) => e.card_id === 'a').reason, 'round');
+  assert.deepEqual({ ...mid.round }, { done: 1, todo: 2, total: 3, over: false }, 'la favorite ne compte pas dans le tour');
+  const a24 = plan({ a: now - 1000 }, { log: { a: [now - 1, now - 2, now - 3, now - 4, now - 5] }, perDay: 2 });
+  assert.equal(a24.excluded.find((e) => e.card_id === 'a').reason, 'round', 'une carte passée est écartée pour le tour, pas pour 24 h');
+  const end = plan({ a: 1, b: 1, c: 1 });
+  assert.deepEqual(end.eligible, [], 'tout le monde est passé');
+  assert.equal(end.round.over, true, 'fin de tour : l’appelant repart d’un tour vide');
+  assert.equal(plan({}).round.over, false);
+  assert.equal(L.autoSellPlan(items, { tags: ['VENTE'], now }).round, null, 'sans rotation : pas de bloc round');
+  // Une carte occupée (en file / en vente, pas encore passée) retient la fin du tour.
+  const busy = plan({ a: 1, b: 1 }, { busy: new Set(['c']) });
+  assert.equal(busy.round.over, false, 'c est en file mais n’a pas encore eu son tour');
+  // Une carte vendue disparaît de la liste étiquetée : elle ne retient pas la fin du tour.
+  const sold = L.autoSellPlan(items.filter((i) => i.card_id !== 'c'), { tags: ['VENTE'], now, perDay: Infinity, avg, round: { a: 1, b: 1, c: 1 } });
+  assert.equal(sold.round.over, true);
+});
+
+test('assistant de vente, rotation avec « une rareté à la fois » : la rareté est finie quand toutes ses cartes sont passées (pas quand elles sont vendues), puis la suivante', () => {
+  const now = 10 * 86400000;
+  const mk = (id, rarity) => ({ card_id: id, title: id, rarity, count: 1, tags: [{ name: 'VENTE' }] });
+  const items = [mk('u1', 'UR'), mk('u2', 'UR'), mk('s1', 'SR'), mk('s2', 'SR')];
+  const run = (round, extra = {}) => L.autoSellPlan(items, { tags: ['VENTE'], now, perDay: Infinity, priorityRar: ['UR', 'SR'], strict: true, round, ...extra });
+  let p = run({});
+  assert.equal(p.current, 'UR');
+  assert.deepEqual(p.eligible.map((i) => i.card_id), ['u1', 'u2'], 'une rareté à la fois : les SR attendent');
+  p = run({ u1: 1 }, { pending: [{ card_id: 'u1', rarity: 'UR' }] });
+  assert.deepEqual(p.eligible.map((i) => i.card_id), ['u2'], 'u1 est passée (même en vente) : u2 d’abord');
+  p = run({ u1: 1, u2: 1 }, { pending: [{ card_id: 'u1', rarity: 'UR' }, { card_id: 'u2', rarity: 'UR' }] });
+  assert.equal(p.current, 'SR', 'toutes les UR sont passées (elles sont encore en vente) : on passe aux SR sans attendre leur retour');
+  assert.deepEqual(p.eligible.map((i) => i.card_id), ['s1', 's2']);
+  assert.equal(p.byRar.UR.done, 2);
+  assert.equal(p.round.over, false);
+  p = run({ u1: 1, u2: 1, s1: 1, s2: 1 });
+  assert.equal(p.round.over, true, 'toutes les raretés sont passées : nouveau tour');
+  // Sans rotation, les cartes en vente retiennent la rareté (comportement d'avant).
+  p = run(undefined, { pending: [{ card_id: 'u1', rarity: 'UR' }], busy: new Set(['u1']), skip: { u2: now + 1000 } });
+  assert.equal(p.current, 'UR');
+});
+
 test('paquets : le stock maximum est celui affiché par le jeu (« 3 / 20 paquets »), 10 par défaut', () => {
   const t = 1_000_000;
   assert.equal(L.packMax('20'), 20);

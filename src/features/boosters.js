@@ -3,7 +3,7 @@
 // La vérification humaine n'est JAMAIS touchée : on attend qu'elle disparaisse.
 (() => {
   const { el, findExact, sleep } = WMX.dom;
-  const state = { busy: false, auto: false, buffer: [], opened: 0, loopId: 0, nextAt: null, par: null }; // par : ouverture en parallèle en cours { done, total, cards, stop }
+  const state = { busy: false, auto: false, buffer: [], opened: 0, loopId: 0, nextAt: null, par: null, limitUntil: 0, limitHint: null, limitN: 0 }; // par : ouverture en parallèle en cours { done, total, cards, stop }
   let lastCards = null;
   const ui = {};
 
@@ -14,6 +14,7 @@
 
   let openError = null; // dernière réponse d'erreur (ex. 429) à l'ouverture d'un paquet
   let dailyLimit = false;
+  const hhmmShort = (t) => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
   WMX.onApi(({ path, method, status, data }) => {
     if (method !== 'POST' || path !== '/api/packs/open') return;
     if (data?.cards) { lastCards = data.cards; WMX.prices.prefetch?.(data.cards); } // prix récupérés pendant la pause entre paquets
@@ -224,6 +225,7 @@
         if (!blocks || d.rate_limit_daily) WMX.journal?.add('Paquets', `le jeu refuse l’ouverture (${errLabel(d)}) : ${JSON.stringify(d).slice(0, 300)}`, 'warn');
         if (d.rate_limit_daily) {
           dailyLimit = true;
+          state.limitHint = WMX.logic.dailyLimitHint(d); // heure de reprise donnée par le jeu, si elle y figure
           const msg = String(d.error || d.message || '').trim();
           setStatus(`Le jeu indique une limite d’ouvertures pour aujourd’hui${msg ? ` : « ${msg} »` : ''}`);
           break;
@@ -383,6 +385,15 @@
       if (parallel && CTX) { try { const a = packInfo(); recordSeen(a.packs, a.max, nextPackIn()); } catch (_) { /* relevé facultatif */ } } // cadran des autres pages à jour
       state.busy = false; setStatus(''); CTX?.close(); CTX = null;
     }
+    if (dailyLimit) { // limite du jour atteinte pendant « Tout ouvrir » : les paquets restants sont gardés, le message n'est pas effacé et l'indicateur ne reste pas armé
+      dailyLimit = false;
+      const wait = WMX.logic.dailyLimitWait({ hintS: state.limitHint, minutes: WMX.settings.dailyLimitRetryMin });
+      state.limitHint = null;
+      const left = Math.max(0, total - opened);
+      WMX.journal?.add('Paquets', `limite quotidienne atteinte : ${opened} paquet${opened > 1 ? 's' : ''} ouvert${opened > 1 ? 's' : ''}, ${left} gardé${left > 1 ? 's' : ''} pour plus tard`, 'warn');
+      setStatus(`Limite quotidienne atteinte : ${left} paquet${left > 1 ? 's' : ''} gardé${left > 1 ? 's' : ''} · réessayez vers ${hhmmShort(Date.now() + wait * 1000)}`);
+      WMX.notify?.({ kind: 'warn', key: 'pack-daily-limit', ms: 12000, title: 'Limite quotidienne atteinte', text: `Le jeu n’ouvre plus de paquets pour aujourd’hui. Les ${left} paquets restants sont gardés : réessayez vers ${hhmmShort(Date.now() + wait * 1000)}, ou laissez l’ouverture auto s’en charger.` });
+    }
     if (parallel && session.stopped) setStatus('Ouverture arrêtée : les paquets restants sont gardés');
     // « Passer » pendant l'ouverture : les paquets restants ne sont pas ouverts, ils restent dans le stock du jeu.
     if (session.stopped && opened < total) {
@@ -423,8 +434,12 @@
         return;
       } finally { state.busy = false; WMX.stats.autoOpening = false; }
       if (!cards) {
-        if (dailyLimit) { dailyLimit = false; stopAuto(); setStatus('Ouverture auto arrêtée : le jeu indique une limite d’ouvertures pour aujourd’hui (réponse du jeu dans le journal)'); } // remis à zéro : une prochaine ouverture repart normalement
+        if (dailyLimit) { dailyLimit = false; onDailyLimit(); } // remis à zéro : une prochaine ouverture repart normalement
         return;
+      }
+      if (state.limitUntil || state.limitN) { // le jeu rouvre : la pause est finie
+        if (state.limitN) WMX.journal?.add('Paquets', 'limite quotidienne levée : l’ouverture auto a repris');
+        state.limitUntil = 0; state.limitN = 0; state.limitHint = null;
       }
       state.buffer.push(...cards);
       state.opened += 1;
@@ -434,6 +449,32 @@
       if (stop !== 'off' && cards.some((c) => rank(WMX.normRarity(c.rarity)) >= rank(stop))) { stopAuto(); return; }
     }
   }
+
+  /**
+   * Le jeu dit « limite quotidienne atteinte ». Par défaut l'ouverture auto ne s'arrête plus (les paquets continuaient alors à s'accumuler
+   * jusqu'au stock plein et étaient perdus) : elle se met en pause, garde les cartes déjà tirées et réessaie à l'heure indiquée par le jeu, sinon
+   * toutes les N minutes (réglage). Désactivé dans les Paramètres : ancien comportement, l'ouverture s'arrête et montre les cartes.
+   */
+  function onDailyLimit() {
+    if (WMX.settings.dailyLimitWait === false) {
+      state.limitHint = null;
+      stopAuto();
+      setStatus('Ouverture auto arrêtée : le jeu indique une limite d’ouvertures pour aujourd’hui (réponse du jeu dans le journal)');
+      return;
+    }
+    const wait = WMX.logic.dailyLimitWait({ hintS: state.limitHint, minutes: WMX.settings.dailyLimitRetryMin });
+    const first = !state.limitN;
+    state.limitN += 1;
+    state.limitUntil = Date.now() + wait * 1000;
+    state.limitHint = null;
+    setNextAt(state.limitUntil);
+    const at = hhmmShort(state.limitUntil);
+    setStatus(`Limite quotidienne atteinte · nouvel essai à ${at}`);
+    WMX.journal?.add('Paquets', `limite quotidienne atteinte : l’ouverture auto attend et réessaiera à ${at} (${state.buffer.length ? `${state.opened} paquet${state.opened > 1 ? 's' : ''} déjà ouvert${state.opened > 1 ? 's' : ''} gardés de côté` : 'aucun paquet ouvert dans cette série'})`, 'warn');
+    if (first) WMX.notify?.({ kind: 'warn', key: 'pack-daily-limit', ms: 10000, title: 'Limite quotidienne atteinte', text: `Le jeu n’ouvre plus de paquets pour le moment. L’ouverture auto attend et réessaiera vers ${at} ; vos cartes déjà tirées sont gardées.` });
+  }
+  /** Prochaine échéance de l'ouverture auto : jamais avant la fin d'une pause « limite quotidienne ». */
+  const scheduleNext = () => setNextAt(Math.max(Date.now() + nextInterval(), state.limitUntil || 0));
 
   /** Durée tirée au hasard entre les deux bornes de l'intervalle (en ms). */
   function nextInterval() { return rand(Number(ui.min.value), Number(ui.max.value)) * 60000; }
@@ -485,6 +526,13 @@
         const e = getEstimate(); // relevé de la dernière visite (ou de la dernière ouverture invisible), recalculé chaque seconde
         packs = e ? e.packs : null; max = e?.max || WMX.logic.PACK_MAX; nextIn = e ? e.nextIn : null;
       }
+      // Pause « limite quotidienne » : ni ouverture planifiée, ni « stock plein », ni anticipation avant l'heure du nouvel essai.
+      if (state.limitUntil > Date.now()) {
+        const left = (state.limitUntil - Date.now()) / 1000;
+        setStatus(`Limite quotidienne atteinte · nouvel essai à ${hhmmShort(state.limitUntil)} (dans ${mmss(left)})${packs != null ? ` · ${onPulls ? '' : '~'}${packs} paquet${packs > 1 ? 's' : ''} gardé${packs > 1 ? 's' : ''} en stock` : ''}`);
+        return false;
+      }
+      state.limitUntil = 0; // pause finie : le nouvel essai a lieu à cette échéance (setNextAt = fin de pause)
       const cfg = WMX.settings;
       const reserve = Math.min(cfg.reserve, max - 1);
       const wait = (state.nextAt - Date.now()) / 1000;
@@ -500,11 +548,11 @@
       }
       if (toOpen !== 0 && !onPulls) {
         await autoInvisible(reserve, why);
-        setNextAt(Date.now() + nextInterval());
+        scheduleNext();
       } else if (toOpen > 0) {
         setStatus(why ? `Ouverture anticipée (${why})` : 'Ouverture…');
         await openBatch(toOpen);
-        setNextAt(Date.now() + nextInterval());
+        scheduleNext();
       } else if (state.auto) {
         const where = onPulls ? '' : ' · en parallèle';
         setStatus(packs == null ? `Prochaine ouverture dans ${mmss(Math.max(0, wait))}${where}`
@@ -541,7 +589,7 @@
    */
   function persistAuto() {
     if (!state.auto) { state.unlock?.(); state.unlock = null; WMX.stats.release(); } // statistiques retenues : comptées maintenant
-    return WMX.store.set('autoRun', state.auto ? { on: true, t: Date.now(), buffer: state.buffer, opened: state.opened, nextAt: state.nextAt } : null);
+    return WMX.store.set('autoRun', state.auto ? { on: true, t: Date.now(), buffer: state.buffer, opened: state.opened, nextAt: state.nextAt, limitUntil: state.limitUntil || 0 } : null);
   }
   /** Une seule page du jeu mène l'ouverture auto (deux pages ouvriraient les mêmes paquets). Vrai si ce rôle est pris. */
   function takeAutoLock() {
@@ -555,9 +603,11 @@
     });
   }
 
-  function startAuto(resume = false, nextAt = null) {
+  function startAuto(resume = false, nextAt = null, limitUntil = 0) {
     if (state.busy) return;
     state.auto = true;
+    state.limitUntil = Number(limitUntil) > Date.now() ? Number(limitUntil) : 0; // pause « limite quotidienne » en cours avant un rechargement : elle continue
+    state.limitN = state.limitUntil ? 1 : 0;
     WMX.stats.hold(); // la répartition des raretés ne bouge qu'à l'arrêt : pas de spoil pendant l'ouverture
     if (!state.unlock) takeAutoLock();
     persistAuto();
@@ -568,6 +618,7 @@
 
   function stopAuto() {
     state.auto = false;
+    state.limitUntil = 0; state.limitN = 0; state.limitHint = null;
     const cards = state.buffer;
     state.buffer = []; state.opened = 0;
     persistAuto();
@@ -853,7 +904,7 @@
         if (got) {
           state.buffer = saved.buffer || [];
           state.opened = saved.opened || 0;
-          startAuto(true, saved.nextAt); // l'échéance d'avant le rechargement est conservée (pas de nouveau tirage au sort)
+          startAuto(true, saved.nextAt, saved.limitUntil); // l'échéance d'avant le rechargement est conservée (pas de nouveau tirage au sort)
           if (!/^\/pulls/.test(location.pathname)) setCollapsed(true, false);
           setStatus('Ouverture auto reprise après le rechargement de la page');
         }
